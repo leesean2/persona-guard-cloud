@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Read-only token: these jobs only check out and build, nothing here writes to the repo.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pg
+          POSTGRES_PASSWORD: pgpass
+          POSTGRES_DB: persona_guard
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pg -d persona_guard"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      DATABASE_URL: postgres://pg:pgpass@localhost:5432/persona_guard
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --all-targets --features db-tests -- -D warnings
+      - name: Tests (unit, HTTP smoke, PostgreSQL integration)
+        run: cargo test --features db-tests
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: pg
+          POSTGRES_PASSWORD: pgpass
+          POSTGRES_DB: persona_guard
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U pg -d persona_guard"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build -t persona-guard:ci .
+      # `docker stop` sends SIGTERM. A process that ignores it is killed after the timeout:
+      # ~10 s and exit code 137. This guards the graceful-shutdown behaviour.
+      - name: Graceful shutdown smoke test
+        run: |
+          docker run -d --name app --network host \
+            -e DATABASE_URL=postgres://pg:pgpass@127.0.0.1:5432/persona_guard \
+            -e JWT_SECRET=ci-smoke-secret-0123456789abcdef-xyz persona-guard:ci
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/ready && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/ready
+          start=$(date +%s)
+          docker stop app
+          elapsed=$(( $(date +%s) - start ))
+          code=$(docker inspect app --format '{{.State.ExitCode}}')
+          echo "stopped in ${elapsed}s, exit code ${code}"
+          docker logs app 2>&1 | tail -5
+          test "$code" = "0"
+          test "$elapsed" -lt 8

@@ -1,0 +1,19 @@
+# cargo-audit configuration (read by `cargo audit` from the repository root).
+
+[advisories]
+ignore = [
+    # RUSTSEC-2026-0459: C SQLite vulnerability (CVE-2026-119375) in `libsqlite3-sys` < 0.39.0.
+    #
+    # `libsqlite3-sys` is listed in Cargo.lock only because sqlx's SQLite driver (`sqlx-sqlite`)
+    # depends on it (`< 0.38` in sqlx 0.9.0) and Cargo records every optional dependency of
+    # `sqlx` / `sqlx-macros-core` in the lock file. This project uses PostgreSQL only:
+    # `libsqlite3-sys` is not in the build graph on any target (`cargo tree --locked -i
+    # libsqlite3-sys -e normal,build,dev --target all` prints nothing), so it is neither compiled
+    # nor linked.
+    #
+    # The "libsqlite3-sys stays out of the build graph" step in .github/workflows/audit.yml fails
+    # as soon as that stops being true (for example if the `sqlite` feature is ever enabled), at
+    # which point this exception must be removed. It can also be removed once sqlx publishes a
+    # release whose `sqlx-sqlite` allows `libsqlite3-sys >= 0.39.0`.
+    "RUSTSEC-2026-0459",
+]

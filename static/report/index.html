@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>persona-guard 의심 접촉 신고</title>
+<link rel="stylesheet" href="/report/app.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">persona-guard<span class="brand-sub">신고</span></div>
+  <form id="login" autocomplete="off">
+    <label for="token">토큰</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="신고자 Bearer 토큰">
+    <button type="submit" class="primary">연결</button>
+  </form>
+  <div id="session" hidden>
+    <span class="live" aria-hidden="true"></span><span>연결됨</span>
+    <button id="disconnect" type="button" class="quiet">연결 해제</button>
+  </div>
+</header>
+
+<main class="page">
+  <section id="gate" class="intro">
+    <h1>의심스러운 연락을 받으셨나요?</h1>
+    <p class="muted">채용 제안, 코딩 과제, 투자 권유, 화상 통화 중 원격 제어 요청처럼 수상한 접촉을 신고하면 보안 분석가가 검토합니다.
+      오른쪽 위에 토큰을 입력하면 신고 양식이 열립니다. 토큰은 이 탭의 메모리에만 있고 탭을 닫으면 사라집니다.</p>
+    <p class="muted small">시연 환경이라 토큰을 직접 입력합니다. 운영 환경에서는 회사 SSO 로그인으로 바뀝니다.</p>
+  </section>
+
+  <form id="report" novalidate hidden>
+    <h1>의심 접촉 신고</h1>
+    <p class="muted">아는 만큼만 적어도 됩니다. <span class="req">*</span> 표시만 필수입니다. 받은 링크나 파일은 신고 후에도 열지 마세요.</p>
+
+    <fieldset>
+      <legend>누가 연락했나요</legend>
+      <div class="grid2">
+        <label>처음 연락이 온 곳
+          <select id="platform"></select></label>
+        <label><span>상대 계정 <span class="req">*</span></span>
+          <input id="handle" maxlength="300" placeholder="예: @recruiter_kim, kim@acme-c0rp.top" required></label>
+      </div>
+      <label>상대 프로필 주소
+        <input id="profile_url" type="url" maxlength="2048" placeholder="https://www.linkedin.com/in/..."></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>무엇을 요청했나요</legend>
+      <div id="types" class="checks"></div>
+      <label class="check"><input id="attachments" type="checkbox"> 파일을 받았어요 (압축 파일, 실행 파일, 문서 등)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>대화</legend>
+      <div class="grid2">
+        <label>대화를 옮겨 간 곳 (없으면 처음과 같음)
+          <select id="channel"></select></label>
+        <label>처음 연락 받은 날
+          <input id="first_contact" type="date"></label>
+      </div>
+      <label>받은 메시지
+        <textarea id="messages" rows="7" placeholder="받은 순서대로 한 줄에 하나씩 붙여 넣으세요.&#10;내가 보낸 메시지는 앞에 '나:'를 붙이면 구분됩니다."></textarea></label>
+      <p class="hint muted" id="msg-count">메시지 0개 (최대 200개)</p>
+      <label>받은 링크
+        <textarea id="urls" rows="2" placeholder="한 줄에 하나씩 (최대 20개). 메시지 안의 링크는 자동으로 찾습니다."></textarea></label>
+    </fieldset>
+
+    <fieldset>
+      <legend>상대가 밝힌 정보 <span class="muted">(선택)</span></legend>
+      <div class="grid2">
+        <label>회사
+          <input id="claimed_company" maxlength="300"></label>
+        <label>직함
+          <input id="claimed_title" maxlength="300"></label>
+        <label>보낸 이메일 주소
+          <input id="sender_email" maxlength="320" placeholder="도메인만 저장됩니다"></label>
+        <label>회사 공식 도메인
+          <input id="company_domain" maxlength="320" placeholder="예: acme.com"></label>
+      </div>
+      <label class="check"><input id="domain_verified" type="checkbox"> 회사 공식 도메인은 제가 회사 공식 홈페이지에서 직접 확인했어요</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>상황 설명</legend>
+      <label><span>어떤 일이 있었나요 <span class="req">*</span></span>
+        <textarea id="summary" rows="4" maxlength="5000" required placeholder="예: 리크루터가 텔레그램으로 옮기자고 한 뒤, 코딩 과제라며 저장소를 받아 실행하라고 했습니다."></textarea></label>
+      <label>이미 한 조치
+        <input id="action_taken" maxlength="2000" placeholder="예: 링크는 열지 않았고 차단했습니다"></label>
+    </fieldset>
+
+    <div class="actions">
+      <button type="submit" class="primary" id="submit">신고하기</button>
+      <button type="reset" class="quiet">지우기</button>
+    </div>
+  </form>
+
+  <section id="done" class="card" hidden aria-live="polite">
+    <h2>신고가 접수되었습니다</h2>
+    <p>접수 번호 <span class="mono" id="done-id"></span></p>
+    <p class="muted">보안 분석가가 검토합니다. 위험도가 높으면 보안 담당 채널로 바로 전달됩니다.
+      그동안 받은 링크나 파일은 열지 말고, 상대에게 개인 정보나 회사 자료를 보내지 마세요.</p>
+    <button type="button" id="again">다른 건 신고하기</button>
+  </section>
+
+  <section id="mine" class="card" hidden>
+    <div class="mine-head"><h2 id="mine-title">내 신고</h2><button type="button" class="quiet" id="mine-reload">새로고침</button></div>
+    <ul id="mine-list"></ul>
+    <p id="mine-empty" class="muted" hidden>아직 신고한 건이 없습니다.</p>
+  </section>
+</main>
+
+<p id="msg" role="status" class="msg" hidden></p>
+<script src="/report/app.js"></script>
+</body>
+</html>

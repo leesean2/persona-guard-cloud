@@ -1,0 +1,26 @@
+# persona-guard API + evaluation workers. Migrations and rule seeding run at start-up; both app
+# nodes may start together (sqlx takes a lock for migrations).
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/app.env <<'EOF'
+DATABASE_URL=postgres://persona:${db_password}@${db_host}:5432/persona_guard
+JWT_SECRET=${jwt_secret}
+BIND_ADDR=0.0.0.0:8080
+RUST_LOG=info
+EVAL_WORKERS=2
+DOMAIN_CHECKS=true
+RDAP_RELAY_URL=http://${relay_host}:8081
+%{ if slack_enabled ~}
+ALERT_WEBHOOK_URL=http://${relay_host}:8082/hook
+ALERT_DETAIL=${alert_detail}
+%{ endif ~}
+EOF
+chmod 600 /etc/persona-guard/app.env
+
+retry docker pull ${image}
+wait_tcp ${db_host} 5432
+
+# --stop-timeout 30: the app drains for up to 25 s on SIGTERM (same as docker-compose.yml).
+docker run -d --name persona-guard --restart unless-stopped --stop-timeout 30 --network host \
+  --env-file /etc/persona-guard/app.env ${image}
+
+echo "app bootstrap done"

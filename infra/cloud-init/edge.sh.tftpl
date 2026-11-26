@@ -1,0 +1,48 @@
+# HAProxy (TLS on 443, /ready health checks) + DMZ relays. The only VM reachable from outside.
+install -d -m 755 /etc/haproxy
+openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=persona-guard" \
+  -addext "subjectAltName=IP:${public_ip}" \
+  -keyout /etc/haproxy/pg.key -out /etc/haproxy/pg.crt
+cat /etc/haproxy/pg.crt /etc/haproxy/pg.key > /etc/haproxy/pg.pem
+rm /etc/haproxy/pg.key
+chown 99:99 /etc/haproxy/pg.pem   # haproxy user inside the image
+chmod 600 /etc/haproxy/pg.pem
+
+cat > /etc/haproxy/haproxy.cfg <<'EOF'
+${haproxy_cfg}
+EOF
+
+retry docker pull haproxy:3.0-alpine
+retry docker pull ${relay_image}
+docker run -d --name haproxy --restart unless-stopped --network host \
+  -v /etc/haproxy:/usr/local/etc/haproxy:ro haproxy:3.0-alpine
+
+# RDAP lookups for the app (it has no other way to the internet). No test fixtures here.
+docker run -d --name rdap-relay --restart unless-stopped --network host -e PORT=8081 \
+  ${relay_image} python -u /relay/rdap-relay.py
+
+%{ if slack_enabled ~}
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/alert-relay.env <<'EOF'
+SLACK_URL=${slack_webhook_url}
+EOF
+chmod 600 /etc/persona-guard/alert-relay.env
+docker run -d --name alert-relay --restart unless-stopped --network host -e PORT=8082 \
+  --env-file /etc/persona-guard/alert-relay.env \
+  ${relay_image} python -u /relay/alert-relay.py
+%{ endif ~}
+
+%{ if ops_alerts_enabled ~}
+# Infrastructure alerts from ops-01's Alertmanager to the operations channel (only ops-01 may
+# reach port 8083, see the nftables rules). Same relay program, another webhook.
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/ops-alert-relay.env <<'EOF'
+SLACK_URL=${ops_slack_webhook_url}
+EOF
+chmod 600 /etc/persona-guard/ops-alert-relay.env
+docker run -d --name ops-alert-relay --restart unless-stopped --network host -e PORT=8083 \
+  --env-file /etc/persona-guard/ops-alert-relay.env \
+  ${relay_image} python -u /relay/alert-relay.py
+%{ endif ~}
+
+echo "edge bootstrap done"

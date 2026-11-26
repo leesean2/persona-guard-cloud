@@ -1,0 +1,31 @@
+/target
+.env
+.env.*
+*.log
+/.docker-nocreds/
+/_to_delete/
+__pycache__/
+*.pyc
+# work files (snapshots, patches, bundles) never belong in the repo
+*.tgz
+*.tar.gz
+*.patch
+*.bundle
+
+# Terraform (infra/ and terraform/): state and variable files hold secrets
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+*.tfplan
+tfplan
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+/terraform/tls/
+infra/manual/out/

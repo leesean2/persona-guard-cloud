@@ -1,0 +1,134 @@
+#!/bin/bash
+# persona-guard node bootstrap: common part (every VM). Rendered by Terraform; the role part follows.
+# Overrides the template's linked user data (init-password-with-mirror): login is SSH key only.
+set -euxo pipefail
+exec > >(tee -a /var/log/pg-bootstrap.log) 2>&1
+
+hostnamectl set-hostname ${hostname}
+
+# --- SSH key (the ubuntu user; password login stays off) ---
+install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh
+grep -qxF '${ssh_public_key}' /home/ubuntu/.ssh/authorized_keys 2>/dev/null \
+  || echo '${ssh_public_key}' >> /home/ubuntu/.ssh/authorized_keys
+chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys
+chmod 600 /home/ubuntu/.ssh/authorized_keys
+
+# --- No packet forwarding between this VM's networks (it is what keeps the tiers apart) ---
+cat > /etc/sysctl.d/60-persona-guard.conf <<'EOF'
+net.ipv4.ip_forward = 0
+net.ipv4.ip_unprivileged_port_start = 443
+EOF
+sysctl --system
+
+retry() { # retry <command...>: transient network errors must not abort the whole bootstrap
+  for _ in $(seq 1 30); do "$@" && return 0; sleep 10; done
+  return 1
+}
+
+%{ if second_ip != "" ~}
+# --- Second NIC: Terraform attaches it (cloudstack_nic) right after the VM is created.
+# Static address, no gateway or DNS from it, so the default route stays on the first NIC.
+# A script + systemd unit + udev rule, not a one-off: the NIC is configured whenever it appears
+# (hot-plug now, every boot, or a NIC that Terraform re-created with a new MAC address).
+cat > /usr/local/sbin/pg-second-nic <<'EOF'
+#!/bin/bash
+set -euo pipefail
+addr=${second_ip}/24
+primary=$(ip -o route show default | awk '{print $5}' | head -1)
+[ -n "$primary" ] || exit 0
+extra=$(ls /sys/class/net | grep -vE "^(lo|$primary|docker.*)$" | head -1 || true)
+[ -n "$extra" ] || exit 0
+mac=$(cat /sys/class/net/$extra/address)
+conf=/etc/netplan/60-pg-second-nic.yaml
+new=$(printf 'network:\n  version: 2\n  ethernets:\n    pg-second:\n      match:\n        macaddress: "%s"\n      dhcp4: false\n      addresses: [%s]\n' "$mac" "$addr")
+if [ "$(cat $conf 2>/dev/null)" != "$new" ]; then
+  umask 077
+  printf '%s\n' "$new" > $conf
+  netplan apply
+fi
+EOF
+chmod 755 /usr/local/sbin/pg-second-nic
+cat > /etc/systemd/system/pg-second-nic.service <<'EOF'
+[Unit]
+Description=Configure persona-guard second NIC
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pg-second-nic
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/udev/rules.d/90-pg-second-nic.rules <<'EOF'
+ACTION=="add", SUBSYSTEM=="net", KERNEL!="lo", KERNEL!="docker*", RUN+="/usr/bin/systemctl --no-block restart pg-second-nic.service"
+EOF
+udevadm control --reload
+systemctl daemon-reload
+systemctl enable pg-second-nic.service
+for _ in $(seq 1 120); do   # up to 10 min for Terraform to attach the NIC
+  /usr/local/sbin/pg-second-nic
+  ip -o -4 addr show | grep -q " ${second_ip}/" && break
+  sleep 5
+done
+ip -o -4 addr show | grep -q " ${second_ip}/" || { echo "second NIC never came up" >&2; exit 1; }
+%{ endif ~}
+
+# --- Docker: host networking only. Without its own bridge and iptables rules Docker cannot
+# bypass the nftables input chain below or turn on IP forwarding. Written before the package is
+# installed: the package starts dockerd at once, and a dockerd started with the defaults turns
+# net.ipv4.ip_forward on (a later restart with ip-forward=false does not turn it back off).
+install -d -m 755 /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "bridge": "none",
+  "iptables": false,
+  "ip-forward": false,
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "3" }
+}
+EOF
+
+# --- Host firewall: allow only the ports this role serves, from the hosts that need them.
+# The networks' VRs do not filter traffic inside a network, so this is the per-VM boundary.
+retry apt-get update
+DEBIAN_FRONTEND=noninteractive retry apt-get install -y nftables docker.io
+cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+flush ruleset
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    iif lo accept
+    ip protocol icmp accept
+${nft_rules}
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+  chain output {
+    type filter hook output priority 0; policy accept;
+  }
+}
+EOF
+systemctl enable --now nftables
+nft -f /etc/nftables.conf
+
+# Belt and braces: whatever ran before, this VM must not route between its networks.
+sysctl -w net.ipv4.ip_forward=0
+[ "$(sysctl -n net.ipv4.ip_forward)" = 0 ] || { echo "ip_forward still on" >&2; exit 1; }
+
+
+%{ if ghcr_token != "" ~}
+retry sh -c "echo '${ghcr_token}' | docker login ghcr.io -u '${ghcr_user}' --password-stdin"
+%{ endif ~}
+
+retry docker pull quay.io/prometheus/node-exporter:v1.8.2
+docker run -d --name node-exporter --restart unless-stopped --network host --pid host \
+  -v /:/host:ro,rslave quay.io/prometheus/node-exporter:v1.8.2 --path.rootfs=/host
+
+wait_tcp() { # wait_tcp <host> <port>
+  until timeout 3 bash -c "</dev/tcp/$1/$2" 2>/dev/null; do sleep 5; done
+}
+
+# --- role: ${hostname} ---

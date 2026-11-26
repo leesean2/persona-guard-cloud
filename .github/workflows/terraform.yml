@@ -1,0 +1,34 @@
+name: Terraform
+
+# 인프라 코드 정적 점검. 클라우드 인증 정보는 CI에 두지 않는다(보안 1순위):
+# plan 기반 정책 검사와 드리프트 점검은 로컬 terraform/scripts/check.sh 로 실행한다.
+on:
+  push:
+    branches: [main]
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+  pull_request:
+    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.2"
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.66.0
+      - name: Install conftest
+        run: |
+          curl -sSfL -o /tmp/conftest.tgz https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+          tar -xzf /tmp/conftest.tgz -C /usr/local/bin conftest
+      - name: fmt, validate, tflint, policy unit tests
+        run: scripts/check.sh --static

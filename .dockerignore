@@ -1,0 +1,11 @@
+target
+.git
+.github
+.env
+.env.*
+.docker-nocreds
+*.log
+tests
+infra
+terraform
+docs

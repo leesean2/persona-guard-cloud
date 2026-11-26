@@ -1,0 +1,257 @@
+# Monitoring: Prometheus (15 days) + Grafana, and, with an operations webhook, Alertmanager
+# for DB and VM alerts. Reach Grafana through the edge jump host:
+#   ssh -J ubuntu@<public ip> -L 3000:${ops_app_ip}:3000 ubuntu@${ops_app_ip}
+install -d -m 755 /etc/prometheus /etc/grafana-provisioning/datasources
+install -d -m 755 -o 65534 -g 65534 /srv/prometheus
+install -d -m 755 -o 472 -g 0 /srv/grafana
+
+cat > /etc/prometheus/prometheus.yml <<'EOF'
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+scrape_configs:
+  - job_name: node
+    static_configs:
+%{ for name, ip in node_targets ~}
+      - targets: ["${ip}:9100"]
+        labels: { vm: "${name}" }
+%{ endfor ~}
+  - job_name: postgres
+    static_configs:
+%{ for name, ip in pg_targets ~}
+      - targets: ["${ip}:9187"]
+        labels: { vm: "${name}" }
+%{ endfor ~}
+  - job_name: haproxy
+    static_configs:
+      - targets: ["${haproxy_target}"]
+        labels: { vm: "edge-01" }
+%{ if ops_alerts_enabled ~}
+rule_files:
+  - /etc/prometheus/alerts.yml
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["127.0.0.1:9093"]
+%{ endif ~}
+EOF
+
+%{ if ops_alerts_enabled ~}
+# Alert rules. The DB role comes from the exporters (pg_replication_is_replica), so the rules hold
+# whichever node is the primary after a failover. Texts are what the operations channel shows.
+# Counts are taken per scrape address (count by instance): when the scrape labels change, Prometheus
+# keeps the old series "current" for up to 5 minutes after a restart, and a plain count would see
+# one DB twice (this raised a false DbTwoPrimaries once).
+cat > /etc/prometheus/alerts.yml <<'EOF'
+groups:
+  - name: persona-guard-infra
+    rules:
+      - alert: DbNoPrimary
+        expr: (count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) or vector(0)) < 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "쓰기 가능한 DB(primary)가 없습니다. 서비스가 중단된 상태입니다."
+          action: "콘솔에서 primary VM을 재부팅하고 1분 안에 돌아오지 않으면 docs/availability.md 4.3 수동 승격 절차를 시작하세요."
+      - alert: DbTwoPrimaries
+        expr: count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) > 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "primary로 동작하는 DB가 두 대입니다 (데이터 분기 위험)."
+          action: "앱이 가리키는 DB만 남기고 다른 쪽 postgres 컨테이너를 즉시 멈춘 뒤 standby로 다시 구성하세요 (docs/availability.md 4.3)."
+      - alert: DbDown
+        expr: pg_up == 0 or up{job="postgres"} == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }}의 DB가 응답하지 않습니다."
+          action: "콘솔에서 {{ $labels.vm }} 상태를 확인하고 재부팅하세요. primary였다면 DbNoPrimary 경보를 따르세요."
+      - alert: DbReplicationMissing
+        expr: ((count(count by (instance, client_addr) (pg_stat_replication_pg_wal_lsn_diff{state="streaming"})) or vector(0)) < 1) and on() (count(count by (instance) (pg_up == 1 and pg_replication_is_replica == 0)) == 1)
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "standby가 primary를 복제하고 있지 않습니다. 지금 primary가 멈추면 승격할 대상이 없습니다."
+          action: "standby VM과 postgres 컨테이너, primary의 pg_stat_replication을 확인하세요 (docs/availability.md 4.3 재구성)."
+      - alert: DbReplicationLag
+        expr: max(pg_stat_replication_pg_wal_lsn_diff) > 67108864
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "standby 복제 지연이 64MB를 넘었습니다 (현재 {{ $value | humanize1024 }}B)."
+          action: "standby의 디스크·네트워크 상태를 확인하세요. 이 상태로 승격하면 최근 쓰기가 빠질 수 있습니다."
+      - alert: VmDown
+        expr: up{job="node"} == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }} VM이 응답하지 않습니다."
+          action: "콘솔에서 {{ $labels.vm }} 상태를 확인하고 재부팅하세요 (약 50초 자동 복구). edge-01이면 이 경보는 edge가 돌아온 뒤에 도착합니다."
+
+      # The service as users see it: HAProxy and the app nodes behind it.
+      - alert: ServiceDown
+        expr: max(haproxy_backend_active_servers{proxy="app"}) < 1
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: "앱 서버가 모두 빠져 서비스가 중단되었습니다 (사용자는 503을 받습니다)."
+          action: "app-01/02의 persona-guard 컨테이너와 /ready를 확인하세요. DB 경보가 함께 왔다면 DB부터 복구하세요."
+      - alert: AppNodeDown
+        expr: label_replace(haproxy_server_status{proxy="app",state="UP"}, "vm", "$1", "server", "(.*)") == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }}가 HAProxy에서 빠졌습니다 (/ready 실패). 남은 노드로 서비스는 계속됩니다."
+          action: "{{ $labels.vm }}의 persona-guard 컨테이너 상태와 로그(docker logs persona-guard)를 확인하세요."
+      - alert: HaproxyDown
+        expr: up{job="haproxy"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "입구(edge-01의 HAProxy)가 응답하지 않습니다. 사용자가 접속할 수 없습니다."
+          action: "edge-01에서 docker ps로 haproxy 컨테이너를 확인하고 재시작하세요 (docker restart haproxy)."
+
+      # Disk and memory (every VM has a 20 GB root disk; the DB, Prometheus and images share it).
+      - alert: DiskSpaceLow
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.15
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }} 디스크 남은 공간이 15% 미만입니다 (현재 {{ $value | humanizePercentage }})."
+          action: "docker system df, /var/lib/docker, (DB면) WAL·데이터 크기를 확인하고 정리하세요."
+      - alert: DiskSpaceCritical
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.vm }} 디스크 남은 공간이 5% 미만입니다 (현재 {{ $value | humanizePercentage }}). 곧 쓰기가 멈춥니다."
+          action: "즉시 공간을 확보하세요. DB면 서비스가 멈추기 전에 오래된 이미지·로그부터 지우세요."
+      - alert: DbDiskFillingUp
+        expr: predict_linear(node_filesystem_avail_bytes{mountpoint="/",vm=~"db-.*"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }} 디스크가 지금 추세면 24시간 안에 가득 찹니다."
+          action: "DB 크기 증가 원인(데이터, WAL, 로그)을 확인하세요."
+      - alert: MemoryLow
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.vm }} 사용 가능한 메모리가 10% 미만입니다 (현재 {{ $value | humanizePercentage }})."
+          action: "docker stats로 메모리를 많이 쓰는 컨테이너를 확인하세요. 계속되면 프로세스가 강제 종료될 수 있습니다."
+
+      # Work queues in the DB: only stuck or failed work counts (no reports = no alert).
+      - alert: AlertDeliveryStuck
+        expr: max(pg_guard_alerts_stuck) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "탐지 알림 {{ $value }}건이 10분 넘게 Slack으로 전송되지 못했습니다. 분석가가 신고를 모를 수 있습니다."
+          action: "edge-01의 docker logs alert-relay와 탐지 채널 Webhook이 유효한지 확인하세요. 그동안 분석가 화면에서 직접 확인하세요."
+      - alert: AlertDeliveryFailed
+        expr: max(pg_guard_alerts_failed_recent) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "최근 1시간 동안 재시도를 모두 실패한 탐지 알림이 {{ $value }}건 있습니다 (다시 보내지 않습니다)."
+          action: "relay·Webhook을 고친 뒤 해당 케이스는 분석가 화면에서 직접 확인하세요. 이 경보는 실패 1시간 뒤 풀립니다."
+      - alert: EvaluationStuck
+        expr: max(pg_guard_eval_stuck) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "신고 평가 {{ $value }}건이 10분 넘게 끝나지 않았습니다."
+          action: "app-01/02의 persona-guard 로그에서 평가 워커 오류를 확인하세요."
+      - alert: EvaluationFailed
+        expr: max(pg_guard_eval_failed_recent) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "최근 1시간 동안 재시도를 모두 실패한 신고 평가가 {{ $value }}건 있습니다."
+          action: "앱 로그에서 원인을 확인한 뒤 분석가가 해당 신고를 재평가하세요. 이 경보는 실패 1시간 뒤 풀립니다."
+EOF
+
+# Alertmanager posts Slack-format messages to the ops relay on edge-01, which forwards them to the
+# operations channel. Critical alerts call @here; every alert also reports its recovery.
+install -d -m 755 /etc/alertmanager
+install -d -m 755 -o 65534 -g 65534 /srv/alertmanager
+cat > /etc/alertmanager/alertmanager.yml <<'EOF'
+route:
+  receiver: ops-slack
+  group_by: [alertname, vm]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 2h
+  routes:
+    - matchers: [severity="critical"]
+      receiver: ops-slack
+      repeat_interval: 15m
+# One cause, one message: while the cause is firing, the alerts it explains stay quiet.
+inhibit_rules:
+  - source_matchers: [alertname="DbNoPrimary"]
+    target_matchers: [alertname=~"DbDown|DbReplicationMissing"]
+  - source_matchers: [alertname="VmDown"]
+    target_matchers: [alertname=~"DbDown|AppNodeDown|HaproxyDown|DiskSpaceLow|DiskSpaceCritical|DbDiskFillingUp|MemoryLow"]
+    equal: [vm]
+  - source_matchers: [alertname=~"ServiceDown|HaproxyDown|DbNoPrimary"]
+    target_matchers: [alertname=~"AppNodeDown|EvaluationStuck|AlertDeliveryStuck"]
+  - source_matchers: [alertname=~"HaproxyDown|DbNoPrimary"]
+    target_matchers: [alertname="ServiceDown"]
+  - source_matchers: [alertname="DiskSpaceCritical"]
+    target_matchers: [alertname=~"DiskSpaceLow|DbDiskFillingUp"]
+    equal: [vm]
+receivers:
+  - name: ops-slack
+    slack_configs:
+      - api_url: "${ops_relay_url}"
+        send_resolved: true
+        color: '{{ if eq .Status "firing" }}{{ if eq .CommonLabels.severity "critical" }}danger{{ else }}warning{{ end }}{{ else }}good{{ end }}'
+        title: '{{ if eq .Status "firing" }}[장애{{ if eq .CommonLabels.severity "critical" }} 긴급{{ end }}]{{ else }}[해결]{{ end }} persona-guard {{ .CommonLabels.alertname }}'
+        text: >-
+          {{ if and (eq .Status "firing") (eq .CommonLabels.severity "critical") }}<!here> {{ end }}{{ range .Alerts }}{{ if eq .Status "firing" }}• {{ .Annotations.summary }}
+          → {{ .Annotations.action }}
+          {{ else }}• 해결됨: {{ .Annotations.summary }}
+          {{ end }}{{ end }}
+EOF
+%{ endif ~}
+
+cat > /etc/grafana-provisioning/datasources/prometheus.yml <<'EOF'
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    type: prometheus
+    url: http://127.0.0.1:9090
+    isDefault: true
+EOF
+
+install -d -m 700 /etc/persona-guard
+cat > /etc/persona-guard/grafana.env <<'EOF'
+GF_SECURITY_ADMIN_PASSWORD=${grafana_password}
+GF_USERS_ALLOW_SIGN_UP=false
+GF_ANALYTICS_REPORTING_ENABLED=false
+EOF
+chmod 600 /etc/persona-guard/grafana.env
+
+retry docker pull prom/prometheus:v2.54.1
+retry docker pull grafana/grafana-oss:11.2.0
+docker run -d --name prometheus --restart unless-stopped --network host \
+  -v /etc/prometheus:/etc/prometheus:ro -v /srv/prometheus:/prometheus \
+  prom/prometheus:v2.54.1 --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/prometheus --storage.tsdb.retention.time=15d \
+  --storage.tsdb.retention.size=8GB --web.listen-address=127.0.0.1:9090
+
+docker run -d --name grafana --restart unless-stopped --network host \
+  --env-file /etc/persona-guard/grafana.env \
+  -v /srv/grafana:/var/lib/grafana \
+  -v /etc/grafana-provisioning/datasources:/etc/grafana/provisioning/datasources:ro \
+  grafana/grafana-oss:11.2.0
+
+%{ if ops_alerts_enabled ~}
+retry docker pull prom/alertmanager:v0.27.0
+docker run -d --name alertmanager --restart unless-stopped --network host \
+  -v /etc/alertmanager:/etc/alertmanager:ro -v /srv/alertmanager:/alertmanager \
+  prom/alertmanager:v0.27.0 --config.file=/etc/alertmanager/alertmanager.yml \
+  --storage.path=/alertmanager --web.listen-address=127.0.0.1:9093 --cluster.listen-address=
+%{ endif ~}
+
+echo "ops bootstrap done"

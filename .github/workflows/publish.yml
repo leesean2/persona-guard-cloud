@@ -1,0 +1,36 @@
+name: Publish images
+
+# After CI passes on main, push the app and relay images to GHCR, tagged with the commit SHA.
+# infra/ pins that tag (var.image_tag), so a given commit always deploys the same images.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          docker build -t ghcr.io/$owner/persona-guard:$SHA .
+          docker build -f deploy/relay.Dockerfile -t ghcr.io/$owner/persona-guard-relay:$SHA .
+          docker push ghcr.io/$owner/persona-guard:$SHA
+          docker push ghcr.io/$owner/persona-guard-relay:$SHA

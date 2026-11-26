@@ -1,0 +1,11 @@
+# 복사해서 terraform.tfvars로 쓰되 커밋하지 않는다 (.gitignore에 포함).
+# 아래 값은 모두 기본값이므로 바꿀 때만 지정하면 된다.
+
+# adopt_existing       = false   # 원래 계정에서 콘솔 리소스를 처음 가져올 때만 true
+# zone                 = "DKU"
+# template             = "Ubuntu_24.04"
+# https_allowed_cidrs  = ["10.0.0.0/17", "10.0.128.0/17"]
+# ssh_allowed_cidrs    = ["10.0.0.0/17", "10.0.128.0/17"]
+# expose_ssh           = false   # 필요할 때만 true
+# enable_anti_affinity = false
+# ssh_public_key       = "ssh-ed25519 AAAA... user@host"

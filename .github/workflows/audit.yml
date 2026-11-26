@@ -1,0 +1,40 @@
+name: Dependency audit
+
+# Checks Cargo.lock against the RustSec advisory database. It also runs weekly: new advisories
+# are published without any commit to this repository.
+on:
+  push:
+    branches: [main]
+    paths: ["Cargo.toml", "Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
+  # No path filter on pull requests: this job is meant to be a required status check, and a
+  # required check that is skipped for most PRs would leave them waiting forever. It takes ~20 s.
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+# Read-only token: these jobs only check out and build, nothing here writes to the repo.
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Fails on known vulnerabilities. Unmaintained/yanked crates are reported as warnings only.
+      # RUSTSEC-2026-0459 is ignored in .cargo/audit.toml; the next step guards that exception.
+      - run: cargo audit
+      # The exception is only sound while `libsqlite3-sys` (pulled into Cargo.lock by sqlx-sqlite,
+      # which this project never builds) is not part of any build. Fail loudly if that changes.
+      - name: libsqlite3-sys stays out of the build graph
+        run: |
+          out="$(cargo tree --locked -i libsqlite3-sys -e normal,build,dev --target all 2>&1 || true)"
+          echo "$out"
+          if echo "$out" | grep -q '^libsqlite3-sys v'; then
+            echo "::error::libsqlite3-sys is part of the build graph now, so RUSTSEC-2026-0459 (ignored in .cargo/audit.toml) applies. Remove the exception and fix the dependency."
+            exit 1
+          fi

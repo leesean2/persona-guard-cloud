@@ -1,0 +1,74 @@
+# PostgreSQL 16. One node is the primary (db_primary, default db-01); the other is a streaming-replication standby that can be
+# promoted by hand (docker exec -u postgres postgres pg_ctl promote -D /var/lib/postgresql/data; docs/availability.md). Data lives on the root disk: the
+# template's 20 GB root disks use the whole 120 GiB storage limit, so there is no data volume.
+install -d -m 700 -o 70 -g 70 /srv/pgdata   # uid 70 = postgres in the alpine image
+install -d -m 700 /etc/persona-guard
+retry docker pull postgres:16-alpine
+retry docker pull quay.io/prometheuscommunity/postgres-exporter:v0.15.0
+PGARGS="-c shared_buffers=512MB -c effective_cache_size=1GB -c wal_keep_size=1GB -c max_wal_senders=5"
+
+%{ if primary ~}
+cat > /etc/persona-guard/db.env <<'EOF'
+POSTGRES_USER=persona
+POSTGRES_PASSWORD=${db_password}
+POSTGRES_DB=persona_guard
+EOF
+chmod 600 /etc/persona-guard/db.env
+
+install -d -m 755 /srv/pg-init
+cat > /srv/pg-init/10-replication.sh <<'EOF'
+${replication_init}
+EOF
+chmod 755 /srv/pg-init/10-replication.sh
+
+docker run -d --name postgres --restart unless-stopped --network host --shm-size 256m \
+  --env-file /etc/persona-guard/db.env \
+  -v /srv/pgdata:/var/lib/postgresql/data -v /srv/pg-init:/docker-entrypoint-initdb.d:ro \
+  postgres:16-alpine $PGARGS
+%{ else ~}
+wait_tcp ${primary_ip} 5432
+# The primary listens on TCP only after its init scripts ran, so the replicator role exists.
+until docker run --rm --network host --user 70:70 -e PGPASSWORD='${replication_password}' \
+    -v /srv/pgdata:/var/lib/postgresql/data postgres:16-alpine \
+    pg_basebackup -h ${primary_ip} -U replicator -D /var/lib/postgresql/data -R -X stream; do
+  find /srv/pgdata -mindepth 1 -delete
+  sleep 10
+done
+docker run -d --name postgres --restart unless-stopped --network host --shm-size 256m \
+  -v /srv/pgdata:/var/lib/postgresql/data postgres:16-alpine $PGARGS
+%{ endif ~}
+
+cat > /etc/persona-guard/exporter.env <<'EOF'
+DATA_SOURCE_NAME=postgresql://persona:${db_password}@127.0.0.1:5432/persona_guard?sslmode=disable
+EOF
+chmod 600 /etc/persona-guard/exporter.env
+# Queue health for the alert rules on ops-01: only work that is stuck (queued over 10 minutes) or
+# failed in the last hour counts, so a quiet service with no reports raises nothing. The standby
+# returns the same (replicated) numbers; the rules take the max.
+cat > /etc/persona-guard/exporter-queries.yaml <<'EOF'
+pg_guard_alerts:
+  query: "SELECT count(*) FILTER (WHERE status IN ('PENDING','RUNNING') AND created_at < now() - interval '10 minutes') AS stuck, count(*) FILTER (WHERE status = 'FAILED' AND finished_at > now() - interval '1 hour') AS failed_recent FROM alert_deliveries"
+  metrics:
+    - stuck:
+        usage: "GAUGE"
+        description: "Slack detection alerts not delivered after 10 minutes"
+    - failed_recent:
+        usage: "GAUGE"
+        description: "Slack detection alerts that used up their retries in the last hour"
+pg_guard_eval:
+  query: "SELECT count(*) FILTER (WHERE status IN ('PENDING','RUNNING') AND created_at < now() - interval '10 minutes') AS stuck, count(*) FILTER (WHERE status = 'FAILED' AND finished_at > now() - interval '1 hour') AS failed_recent FROM evaluation_jobs"
+  metrics:
+    - stuck:
+        usage: "GAUGE"
+        description: "Report evaluations not finished after 10 minutes"
+    - failed_recent:
+        usage: "GAUGE"
+        description: "Report evaluations that used up their retries in the last hour"
+EOF
+chmod 644 /etc/persona-guard/exporter-queries.yaml
+docker run -d --name pg-exporter --restart unless-stopped --network host \
+  --env-file /etc/persona-guard/exporter.env \
+  -v /etc/persona-guard/exporter-queries.yaml:/etc/exporter-queries.yaml:ro \
+  quay.io/prometheuscommunity/postgres-exporter:v0.15.0 --extend.query-path=/etc/exporter-queries.yaml
+
+echo "db bootstrap done"

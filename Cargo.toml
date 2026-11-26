@@ -1,0 +1,58 @@
+[package]
+name = "persona-guard"
+version = "0.1.0"
+edition = "2021"
+description = "Defensive tool: scores externally reported contact accounts for fake-persona / social-engineering risk"
+
+[lib]
+name = "persona_guard"
+path = "src/lib.rs"
+
+[[bin]]
+name = "persona-guard"
+path = "src/main.rs"
+
+[features]
+# Integration tests that need a real PostgreSQL (DATABASE_URL). Run: cargo test --features db-tests
+db-tests = []
+
+[dependencies]
+anyhow = "1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+# HMAC-SHA256 for the HS256-only jsonwebtoken backend (src/jwt_crypto.rs). Both are already in the
+# build through sqlx-postgres (SCRAM auth); keep these versions in step with it so no second copy
+# is compiled (sqlx 0.9 uses hmac 0.13 / sha2 0.11).
+hmac = "0.13"
+idna = "1"
+# No crypto backend feature on purpose: `rust_crypto` would build `rsa` (RUSTSEC-2023-0071, no
+# fixed release; `cargo audit` would fail) and `aws_lc_rs` a C library, for algorithms we never
+# accept. We install our own HS256-only provider instead. `use_pem` is off: keys are shared
+# secrets, never PEM.
+jsonwebtoken = { version = "12", default-features = false }
+sha2 = "0.11"
+# RS256/ES256 signature verification for OIDC tokens (src/jwt_crypto.rs). Already built: rustls
+# uses ring, so naming it here adds no crate (and keeps the `rsa` crate out of the build).
+ring = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "json",
+    "migrate",
+    "macros",
+] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["serde", "v4"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }

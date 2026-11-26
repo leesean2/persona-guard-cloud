@@ -1,0 +1,5 @@
+# One line ending everywhere. Without this, a Windows checkout with core.autocrlf=true turns the
+# working tree into CRLF while the repository stays LF, and every git command warns about it.
+* text=auto eol=lf
+*.sh text eol=lf
+Makefile text eol=lf

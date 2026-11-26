@@ -1,0 +1,38 @@
+# HAProxy config shared by the Solid Cloud edge VM (cloud-init/edge.sh.tftpl) and infra/local.
+global
+  log stdout format raw local0
+
+defaults
+  mode http
+  log global
+  option httplog
+  # The app nodes are on the same network: a connect that takes over 1 s means the node is gone
+  # (a VM that is rebooting drops packets instead of refusing them), so give up and redispatch.
+  timeout connect 1s
+  timeout client 60s
+  timeout server 60s
+  # A refused connection (node stopping, before the health check marks it down) is retried on
+  # the other node instead of failing the request: zero errors in the failover demo.
+  retries 3
+  option redispatch 1
+
+frontend https
+  bind :443 ssl crt /usr/local/etc/haproxy/pg.pem
+  http-request set-header X-Forwarded-Proto https
+  default_backend app
+
+# Metrics for ops-01's Prometheus (backend/server states). Port 8405 is open to ops-01 only.
+frontend metrics
+  bind :8405
+  http-request set-log-level silent
+  http-request use-service prometheus-exporter if { path /metrics }
+  http-request deny
+
+# /ready checks the database too; a node that fails twice (4 s) stops getting traffic.
+backend app
+  option httpchk GET /ready
+  http-check expect status 200
+  default-server inter 2s fall 2 rise 2
+%{ for i, ip in app_ips ~}
+  server app-0${i + 1} ${ip}:8080 check
+%{ endfor ~}
