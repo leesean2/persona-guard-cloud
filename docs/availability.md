@@ -152,10 +152,42 @@ edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. �
 - 앱 자체의 오류율·응답 시간 경보는 없습니다(앱 지표를 수집하지 않음). 서비스 가용성은 HAProxy가 보는 앱 상태(`ServiceDown`, `AppNodeDown`)로 판단합니다.
 - 대기열 지표는 postgres-exporter의 사용자 정의 쿼리(`--extend.query-path`)로 만듭니다. v0.15에서 "사용 중단 예정(deprecated)" 경고가 나오지만 동작합니다. exporter를 올릴 때 이 기능이 빠졌는지 확인하세요.
 
+### 4.6 DB 백업과 복원
+
+복제는 primary의 실수(잘못된 DELETE, 테이블 삭제)까지 그대로 따라가므로 따로 백업합니다.
+
+- **방식:** 두 DB VM 모두 매일 03:30(KST, `/etc/cron.d/pg-backup`)에 `/usr/local/sbin/pg-backup`을 실행합니다. **standby인 노드만** `pg_dump -Fc`를 만들고 primary는 건너뜁니다. primary에 부하가 없고, 장애 전환으로 역할이 바뀌어도 설정을 고칠 필요가 없습니다.
+- **보관:** standby의 `/srv/pgbackup/persona_guard-<UTC시각>.dump`, 최근 7개. 만든 직후 `pg_restore --list`로 읽히는지 확인합니다. 로그는 `/var/log/pg-backup.log`.
+- **즉시 백업:** standby에서 `sudo /usr/local/sbin/pg-backup`
+
+복원 (예: standby db-01의 최신 백업을 새 빈 DB에 복원):
+
+```bash
+ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.10
+d=$(sudo sh -c 'ls -1t /srv/pgbackup/persona_guard-*.dump | head -1')
+# 대상 DB가 비어 있어야 한다. 운영 DB에 되돌릴 때는 앱 두 대를 멈춘 뒤 primary에서
+#   docker exec postgres dropdb -U persona persona_guard && docker exec postgres createdb -U persona persona_guard
+sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U persona -d persona_guard --no-owner --exit-on-error
+```
+
+**복원 훈련 (2026-12-01, Solid Cloud db-01):** 최신 백업(59 KB)을 네트워크 없는 임시 PostgreSQL 16 컨테이너에 복원하고, 운영 중인 standby와 테이블별 행 수를 비교했습니다.
+
+| 항목 | 결과 |
+|---|---|
+| 테이블 / 행 | 21개 / 149행, 운영 DB와 **모두 일치** |
+| 빈 PostgreSQL 기동 | 2.6초 |
+| `pg_restore` | 0.8초 |
+| RPO (잃을 수 있는 데이터) | 복제가 살아 있으면 0. 논리 오류(잘못된 삭제 등)는 마지막 백업 이후 최대 24시간 |
+
+**한계**
+
+- 백업은 standby VM의 루트 디스크에만 있습니다. standby VM을 잃으면 백업도 사라집니다(그때 primary의 데이터는 살아 있음). 학교 클라우드 밖으로 내보내는 사본은 없습니다(DB 계층은 외부 통신이 막혀 있고 디스크 할당량이 꽉 참).
+- 두 노드가 모두 primary이거나 standby가 없으면 백업이 만들어지지 않습니다. 그런 상태는 `DbTwoPrimaries`·`DbReplicationMissing` 경보가 먼저 알립니다. 백업 실패 자체를 알리는 경보는 아직 없습니다(`/var/log/pg-backup.log` 확인).
+
 ## 5. 아직 없는 것
 
-- **DB 백업:** 루트 디스크에만 데이터가 있고 정기 `pg_dump`가 없습니다.
-- **인증서:** 자체 서명 인증서라 브라우저 경고가 뜹니다.
+- **인증서 신뢰 등록:** edge는 사설 CA 인증서를 씁니다(2026-12-01). 브라우저 경고를 없애려면 사용자 PC마다 `persona-guard-ca.crt`를 신뢰 저장소에 등록해야 합니다(`terraform/README.md`).
+- **백업 외부 보관과 백업 실패 경보:** 4.6의 한계.
 - **비밀값 교체 절차:** DB·JWT·Grafana 비밀번호와 Slack Webhook을 바꾸는 자동화가 없습니다(userdata 재렌더링 + VM별 수동 반영).
 
 ## 6. 접속 범위: 학교 VPN 사용자 전용

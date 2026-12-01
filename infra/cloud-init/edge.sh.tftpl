@@ -1,7 +1,11 @@
 # HAProxy (TLS on 443, /ready health checks) + DMZ relays. The only VM reachable from outside.
 install -d -m 755 /etc/haproxy
+# Self-signed placeholder until terraform/scripts/deploy-edge-cert.sh installs the private-CA
+# certificate. The terraform/ path passes no public_ip: the IP exists only after the VMs do.
 openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=persona-guard" \
+%{ if public_ip != "" ~}
   -addext "subjectAltName=IP:${public_ip}" \
+%{ endif ~}
   -keyout /etc/haproxy/pg.key -out /etc/haproxy/pg.crt
 cat /etc/haproxy/pg.crt /etc/haproxy/pg.key > /etc/haproxy/pg.pem
 rm /etc/haproxy/pg.key

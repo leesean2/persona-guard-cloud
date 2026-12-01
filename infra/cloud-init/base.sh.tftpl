@@ -90,6 +90,8 @@ EOF
 
 # --- Host firewall: allow only the ports this role serves, from the hosts that need them.
 # The networks' VRs do not filter traffic inside a network, so this is the per-VM boundary.
+# Port 80 is closed in every tier's egress (plain HTTP): use the same mirrors over HTTPS.
+sed -i -E 's#^URIs: http://#URIs: https://#' /etc/apt/sources.list.d/ubuntu.sources
 retry apt-get update
 DEBIAN_FRONTEND=noninteractive retry apt-get install -y nftables docker.io
 cat > /etc/nftables.conf <<'EOF'
