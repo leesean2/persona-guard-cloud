@@ -95,6 +95,9 @@ done
 docker exec -i postgres pg_restore --list < "$tmp" > /dev/null   # the archive is readable
 mv "$tmp" "$out"
 ls -1t "$dir"/persona_guard-*.dump | tail -n +$((keep + 1)) | xargs -r rm --
+m=/var/lib/node_exporter/textfile/pg_backup.prom   # for the DbBackupStale alert on ops-01
+printf 'pg_backup_last_success_timestamp_seconds %s\npg_backup_last_size_bytes %s\n' "$(date +%s)" "$(stat -c %s "$out")" > "$m.tmp"
+mv "$m.tmp" "$m"
 echo "$(date -Is) ok $out $(stat -c %s "$out") bytes"
 EOF
 chmod 755 /usr/local/sbin/pg-backup

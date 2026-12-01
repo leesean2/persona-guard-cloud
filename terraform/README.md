@@ -70,7 +70,7 @@ terraform init
 - egress 교체도 무중단: 새 규칙(/32)을 먼저 만들고(`legacy_egress=true`), 이전 규칙을 지움(`false`).
 - 80을 닫았으므로 apt는 같은 미러를 HTTPS로 쓴다. 운영 중인 VM 6대는 2026-12-01에 `/etc/apt/sources.list.d/ubuntu.sources`를 `https://`로 바꿨고(원본은 `.http.bak`), cloud-init(`base.sh.tftpl`)도 같은 변경을 한다.
 - db는 외부 통신이 없다. OS 업데이트(그리고 처음 구축) 때만 `-var db_egress_https=true`로 443을 열고, 끝나면 그 변수 없이 apply해 닫는다. 열려 있는 동안 정책 검사의 db TCP egress deny가 실패하는 것은 의도된 것이다.
-- 인증서 파일은 `terraform/tls/`에 생긴다(git·제출 제외). `scripts/deploy-edge-cert.sh`가 키·인증서 짝과 CA 서명을 확인한 뒤 edge-01 HAProxy에 넣고 무중단 reload, 443에서 새 인증서가 보이는지까지 확인한다(2026-12-01 적용, 이전 자체 서명 인증서는 edge의 `/etc/haproxy/pg.pem.selfsigned.bak`). 재발급(만료 30일 전 plan에 나타남) 뒤에도 apply 후 같은 스크립트를 실행한다.
+- 인증서 파일은 `terraform/tls/`에 생긴다(git·제출 제외). `scripts/deploy-edge-cert.sh`가 키·인증서 짝과 CA 서명을 확인한 뒤 edge-01 HAProxy에 넣고 무중단 reload, 443에서 새 인증서가 보이는지까지 확인한다(2026-12-01 적용, 이전 자체 서명 인증서는 edge의 `/etc/haproxy/pg.pem.selfsigned.bak`). 재발급(만료 30일 전 plan에 나타남) 뒤에도 apply 후 같은 스크립트를 실행한다. 잊지 않도록 edge가 만료 시각을 지표로 내보내고, 만료 21일 전부터 `TlsCertExpiringSoon` 경보가 운영 채널에 온다.
 - 브라우저 경고를 없애려면 `persona-guard-ca.crt`를 사용자 PC의 신뢰할 수 있는 루트 인증 기관에 등록한다(Windows: `certutil -user -addstore Root persona-guard-ca.crt`). 사용자별로 한 번.
 - 개인키는 tfstate에도 평문으로 남는다. tfstate를 제출·공유하지 않는 이유 중 하나다.
 

@@ -5,9 +5,9 @@ name: Terraform
 on:
   push:
     branches: [main]
-    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["terraform/**", "infra/**", ".github/workflows/terraform.yml"]   # terraform/이 infra/의 cloud-init 템플릿을 쓴다
   pull_request:
-    paths: ["terraform/**", ".github/workflows/terraform.yml"]
+    paths: ["terraform/**", "infra/**", ".github/workflows/terraform.yml"]
 
 permissions:
   contents: read

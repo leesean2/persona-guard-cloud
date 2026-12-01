@@ -133,6 +133,8 @@ edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. �
 | MemoryLow | 사용 가능 메모리 10% 미만 10분 | 경고 | `docker stats` 확인 |
 | AlertDeliveryStuck / AlertDeliveryFailed | 탐지 알림이 10분 넘게 못 나감 / 최근 1시간에 재시도를 다 쓰고 실패 | 경고 | alert-relay·탐지 Webhook 확인, 그동안 분석가 화면 직접 확인 |
 | EvaluationStuck / EvaluationFailed | 신고 평가가 10분 넘게 안 끝남 / 최근 1시간에 최종 실패 | 경고 | 앱 로그 확인, 실패 건 재평가 |
+| DbBackupStale / DbBackupMissing | 마지막 성공 백업이 26시간 넘음 / 백업 기록이 하루 넘게 없음 | 경고 | standby의 `/var/log/pg-backup.log` 확인 후 `sudo /usr/local/sbin/pg-backup` |
+| TlsCertExpiringSoon | edge 인증서 만료까지 21일 미만 | 경고 | `terraform/`에서 plan·apply로 재발급 후 `scripts/deploy-edge-cert.sh` |
 
 - **대기열 경보는 "밀린 일"만 셉니다.** 탐지 알림·평가는 DB의 대기열(`alert_deliveries`, `evaluation_jobs`)에서 10분 넘게 처리되지 않았거나 최근 1시간에 최종 실패한 건만 셉니다. 신고가 없으면 대기열이 비어 있어 울리지 않으므로, 사용량이 적은 지금도 오탐이 없습니다. 반대로 신고가 하나도 없을 때 탐지 Webhook이 이미 망가져 있는지는 알 수 없습니다(첫 실패 때 알게 됨).
 - **억제 규칙(원인 하나 = 메시지 하나):** `DbNoPrimary`가 울리면 그 결과인 `DbDown`·`DbReplicationMissing`·`ServiceDown`·`AppNodeDown`·대기열 지연은 보내지 않습니다. `VmDown`은 같은 VM의 DB·앱·디스크·메모리 경보를, `ServiceDown`·`HaproxyDown`은 `AppNodeDown`과 대기열 지연을, `DiskSpaceCritical`은 같은 VM의 `DiskSpaceLow`를 숨깁니다. 원인이 해결되면 숨겨졌던 경보 중 아직 남은 것만 이어서 옵니다.
@@ -182,12 +184,13 @@ sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U person
 **한계**
 
 - 백업은 standby VM의 루트 디스크에만 있습니다. standby VM을 잃으면 백업도 사라집니다(그때 primary의 데이터는 살아 있음). 학교 클라우드 밖으로 내보내는 사본은 없습니다(DB 계층은 외부 통신이 막혀 있고 디스크 할당량이 꽉 참).
-- 두 노드가 모두 primary이거나 standby가 없으면 백업이 만들어지지 않습니다. 그런 상태는 `DbTwoPrimaries`·`DbReplicationMissing` 경보가 먼저 알립니다. 백업 실패 자체를 알리는 경보는 아직 없습니다(`/var/log/pg-backup.log` 확인).
+- 두 노드가 모두 primary이거나 standby가 없으면 백업이 만들어지지 않습니다. 그런 상태는 `DbTwoPrimaries`·`DbReplicationMissing`이 먼저 알리고, 26시간이 지나면 `DbBackupStale`이 울립니다.
+- 백업이 성공하면 `pg-backup`이 마지막 성공 시각을 node-exporter textfile 지표(`pg_backup_last_success_timestamp_seconds`)로 남기고, ops-01이 이를 감시합니다(2026-12-01 반영).
 
 ## 5. 아직 없는 것
 
 - **인증서 신뢰 등록:** edge는 사설 CA 인증서를 씁니다(2026-12-01). 브라우저 경고를 없애려면 사용자 PC마다 `persona-guard-ca.crt`를 신뢰 저장소에 등록해야 합니다(`terraform/README.md`).
-- **백업 외부 보관과 백업 실패 경보:** 4.6의 한계.
+- **백업 외부 보관:** 4.6의 한계.
 - **비밀값 교체 절차:** DB·JWT·Grafana 비밀번호와 Slack Webhook을 바꾸는 자동화가 없습니다(userdata 재렌더링 + VM별 수동 반영).
 
 ## 6. 접속 범위: 학교 VPN 사용자 전용

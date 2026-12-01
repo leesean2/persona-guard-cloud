@@ -126,8 +126,11 @@ retry sh -c "echo '${ghcr_token}' | docker login ghcr.io -u '${ghcr_user}' --pas
 %{ endif ~}
 
 retry docker pull quay.io/prometheus/node-exporter:v1.8.2
+# textfile: metrics that scripts on this VM write (DB backup age, TLS certificate expiry).
+install -d -m 755 /var/lib/node_exporter/textfile
 docker run -d --name node-exporter --restart unless-stopped --network host --pid host \
-  -v /:/host:ro,rslave quay.io/prometheus/node-exporter:v1.8.2 --path.rootfs=/host
+  -v /:/host:ro,rslave quay.io/prometheus/node-exporter:v1.8.2 --path.rootfs=/host \
+  --collector.textfile.directory=/host/var/lib/node_exporter/textfile
 
 wait_tcp() { # wait_tcp <host> <port>
   until timeout 3 bash -c "</dev/tcp/$1/$2" 2>/dev/null; do sleep 5; done

@@ -169,6 +169,30 @@ groups:
         annotations:
           summary: "최근 1시간 동안 재시도를 모두 실패한 신고 평가가 {{ $value }}건 있습니다."
           action: "앱 로그에서 원인을 확인한 뒤 분석가가 해당 신고를 재평가하세요. 이 경보는 실패 1시간 뒤 풀립니다."
+
+      # Backups and the edge certificate (node-exporter textfile metrics written by pg-backup on the
+      # standby and pg-cert-metric on edge-01). max/min over the nodes, so a failover changes nothing.
+      - alert: DbBackupStale
+        expr: time() - max(pg_backup_last_success_timestamp_seconds) > 26 * 3600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "DB 백업이 {{ $value | humanizeDuration }} 동안 성공하지 않았습니다 (매일 03:30 예정)."
+          action: "standby의 /var/log/pg-backup.log를 확인하고 sudo /usr/local/sbin/pg-backup 으로 다시 실행하세요."
+      - alert: DbBackupMissing
+        expr: absent(pg_backup_last_success_timestamp_seconds)
+        for: 26h
+        labels: { severity: warning }
+        annotations:
+          summary: "DB 백업 기록이 없습니다. 하루 넘게 성공한 백업이 없습니다."
+          action: "standby가 있는지(DbReplicationMissing), standby의 /etc/cron.d/pg-backup과 /var/log/pg-backup.log를 확인하세요."
+      - alert: TlsCertExpiringSoon
+        expr: min(pg_tls_cert_not_after_seconds) - time() < 21 * 24 * 3600
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "edge-01 인증서가 {{ $value | humanizeDuration }} 뒤 만료됩니다."
+          action: "terraform/에서 plan·apply로 재발급한 뒤 scripts/deploy-edge-cert.sh를 실행하세요 (terraform/README.md)."
 EOF
 
 # Alertmanager posts Slack-format messages to the ops relay on edge-01, which forwards them to the

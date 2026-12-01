@@ -1,5 +1,5 @@
 # Address plan and per-VM bootstrap scripts (cloud-init user data), shared by
-#   infra/         Terraform creates the CloudStack resources and passes these as user data;
+#   terraform/     Terraform creates the CloudStack resources and passes these as user data (bootstrap.tf);
 #   infra/manual/  the resources are created in the console and these are pasted as user data.
 # Keeping one copy means the two ways can never bootstrap different VMs.
 

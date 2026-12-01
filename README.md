@@ -27,8 +27,8 @@ src/api/                   REST API (reports · cases · rules · iocs · cluste
 static/report/             구성원 신고 양식 (/report)
 static/analyst/            분석가 웹 화면 (/analyst — 실시간 자동 갱신, 쿼럼 투표, 신호별 정오 피드백)
 deploy/                    클라우드 DMZ 중계 이미지(relay.Dockerfile, rdap-relay.py, alert-relay.py)
-infra/                     Solid Cloud(CloudStack) 전체 배포(cloud-init, HAProxy, DB 복제, Prometheus·Grafana, 로컬 리허설)
-terraform/                 Solid Cloud 3계층 네트워크·방화벽 모듈, OPA(Conftest) 정책 검사, 드리프트 점검, 사설 CA
+infra/                     VM 안의 설치 cloud-init(HAProxy, DB 복제·백업, Prometheus·Grafana), 콘솔 배포용 userdata, 로컬 리허설
+terraform/                 Solid Cloud 자원(3계층 네트워크·VM·방화벽), cloud-init 연결, OPA(Conftest) 정책 검사, 드리프트 점검, 사설 CA
 scripts/                   개발·테스트 스크립트(dev.sh) 및 과제 제출 패키징(package-submission.sh)
 tests/                     단위·스모크(api_smoke)·시퀀스 말뭉치(sequence_corpus)·DB 통합(db_integration, alert_delivery, oidc_flow)
 ```
