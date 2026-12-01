@@ -1,12 +1,31 @@
 # HAProxy (TLS on 443, /ready health checks) + DMZ relays. The only VM reachable from outside.
 install -d -m 755 /etc/haproxy
+# Self-signed placeholder until terraform/scripts/deploy-edge-cert.sh installs the private-CA
+# certificate. The terraform/ path passes no public_ip: the IP exists only after the VMs do.
 openssl req -x509 -newkey rsa:2048 -nodes -days 825 -subj "/CN=persona-guard" \
+%{ if public_ip != "" ~}
   -addext "subjectAltName=IP:${public_ip}" \
+%{ endif ~}
   -keyout /etc/haproxy/pg.key -out /etc/haproxy/pg.crt
 cat /etc/haproxy/pg.crt /etc/haproxy/pg.key > /etc/haproxy/pg.pem
 rm /etc/haproxy/pg.key
 chown 99:99 /etc/haproxy/pg.pem   # haproxy user inside the image
 chmod 600 /etc/haproxy/pg.pem
+
+# Expiry of the certificate HAProxy serves, for the TlsCertExpiringSoon alert on ops-01. Hourly,
+# so a certificate installed by terraform/scripts/deploy-edge-cert.sh shows up within the hour.
+cat > /usr/local/sbin/pg-cert-metric <<'EOF'
+#!/bin/bash
+set -euo pipefail
+m=/var/lib/node_exporter/textfile/pg_tls.prom
+end=$(openssl x509 -in /etc/haproxy/pg.pem -noout -enddate | cut -d= -f2)
+printf 'pg_tls_cert_not_after_seconds %s\n' "$(date -d "$end" +%s)" > "$m.tmp"
+mv "$m.tmp" "$m"
+EOF
+chmod 755 /usr/local/sbin/pg-cert-metric
+echo '17 * * * * root /usr/local/sbin/pg-cert-metric' > /etc/cron.d/pg-cert-metric
+chmod 644 /etc/cron.d/pg-cert-metric
+/usr/local/sbin/pg-cert-metric
 
 cat > /etc/haproxy/haproxy.cfg <<'EOF'
 ${haproxy_cfg}

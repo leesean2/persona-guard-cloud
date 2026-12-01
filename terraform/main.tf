@@ -9,12 +9,12 @@ locals {
   # 계층별로 밖에 나갈 수 있는 포트 (기본 정책 Deny 위에 허용).
   #   dmz(edge): 443(패키지·인증서), 123(NTP)
   #   app(app, ops): 443(Slack/Mattermost 웹훅, RDAP), 123
-  #   db: 123만. 업데이트가 필요할 때만 잠깐 연다.
+  #   db: 123만. 처음 구축(이미지 pull)과 업데이트 때만 db_egress_https=true로 443을 잠깐 연다.
   # 80(평문 HTTP)은 어느 계층에도 열지 않는다. apt는 HTTPS 미러를 쓴다.
   egress = {
     dmz = { tcp = ["443"], udp = ["123"] }
     app = { tcp = ["443"], udp = ["123"] }
-    db  = { tcp = [], udp = ["123"] }
+    db  = { tcp = var.db_egress_https ? ["443"] : [], udp = ["123"] }
   }
 
   # 밖으로 나가는 트래픽은 VM의 기본 NIC(기본 경로)로 나가므로, 그 네트워크의 egress 출발지는
@@ -78,6 +78,9 @@ module "vm" {
 
   keypair = one(cloudstack_ssh_keypair.this[*].name)
 
+  # cloud-init 설치 스크립트 (bootstrap.tf). image_tag가 없으면 빈 Ubuntu.
+  user_data = var.image_tag == "" ? null : base64encode(module.bootstrap.user_data[each.key])
+
   affinity_group_names = [
     for g in compact([each.value.group]) : cloudstack_affinity_group.this[g].name
     if var.enable_anti_affinity
@@ -86,18 +89,19 @@ module "vm" {
 
 # dmz 네트워크의 source NAT 공인 IP. 격리 네트워크는 첫 VM이 뜰 때 IP를 받으므로 VM 생성 뒤에 조회한다.
 # (네트워크 리소스의 source_nat_ip_* 속성은 import한 경우 비어 있어 쓰지 않는다)
+#
+# 순서는 edge-01 ID 참조로 건다. depends_on = [module.vm]이면 VM 입력(user_data 등)에 대기 중인 변경이
+# 하나만 있어도 조회가 apply로 미뤄져 IP가 미정이 되고, 인증서·방화벽·포트 포워딩이 모두 교체로 잡힌다.
 data "cloudstack_ipaddress" "dmz" {
   filter {
     name  = "associatednetworkid"
-    value = module.network.network_ids["dmz"]
+    value = module.vm["edge-01"].id != "" ? module.network.network_ids["dmz"] : ""
   }
 
   filter {
     name  = "issourcenat"
     value = "true"
   }
-
-  depends_on = [module.vm]
 }
 
 module "ingress" {

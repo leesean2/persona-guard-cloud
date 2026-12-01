@@ -71,4 +71,37 @@ docker run -d --name pg-exporter --restart unless-stopped --network host \
   -v /etc/persona-guard/exporter-queries.yaml:/etc/exporter-queries.yaml:ro \
   quay.io/prometheuscommunity/postgres-exporter:v0.15.0 --extend.query-path=/etc/exporter-queries.yaml
 
+# --- Daily logical backup (pg_dump). Both nodes get the job; only the standby dumps, so the
+# primary carries no load and nothing changes after a failover. Restore: docs/availability.md 4.6.
+cat > /usr/local/sbin/pg-backup <<'EOF'
+#!/bin/bash
+# Daily logical backup of persona_guard (pg_dump custom format). Runs on both DB nodes from cron but
+# only the standby dumps, so the primary carries no load and the job survives a failover unchanged.
+# Kept on this node's disk for PG_BACKUP_KEEP days (default 7): a copy away from the primary's disk.
+set -euo pipefail
+dir=/srv/pgbackup
+keep=$${PG_BACKUP_KEEP:-7}
+q() { docker exec postgres psql -U persona -d persona_guard -tAc "$1"; }
+if [ "$(q 'select pg_is_in_recovery()')" != t ]; then echo "$(date -Is) primary: skip"; exit 0; fi
+install -d -m 700 "$dir"
+ts=$(date -u +%Y%m%dT%H%M%SZ)
+out=$dir/persona_guard-$ts.dump
+tmp=$dir/.part
+for try in 1 2 3; do   # a dump on a hot standby can be cancelled by a replication conflict: retry
+  if docker exec postgres pg_dump -U persona -d persona_guard -Fc > "$tmp"; then break; fi
+  if [ "$try" = 3 ]; then rm -f "$tmp"; echo "$(date -Is) FAILED"; exit 1; fi
+  sleep 60
+done
+docker exec -i postgres pg_restore --list < "$tmp" > /dev/null   # the archive is readable
+mv "$tmp" "$out"
+ls -1t "$dir"/persona_guard-*.dump | tail -n +$((keep + 1)) | xargs -r rm --
+m=/var/lib/node_exporter/textfile/pg_backup.prom   # for the DbBackupStale alert on ops-01
+printf 'pg_backup_last_success_timestamp_seconds %s\npg_backup_last_size_bytes %s\n' "$(date +%s)" "$(stat -c %s "$out")" > "$m.tmp"
+mv "$m.tmp" "$m"
+echo "$(date -Is) ok $out $(stat -c %s "$out") bytes"
+EOF
+chmod 755 /usr/local/sbin/pg-backup
+echo '30 18 * * * root /usr/local/sbin/pg-backup >> /var/log/pg-backup.log 2>&1' > /etc/cron.d/pg-backup   # 03:30 KST
+chmod 644 /etc/cron.d/pg-backup
+
 echo "db bootstrap done"

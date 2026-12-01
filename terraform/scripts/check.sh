@@ -25,7 +25,9 @@ conftest test --policy policy "$tmp/plan.json"
 
 step "egress 드리프트"
 terraform show -json > "$tmp/state.json"
-python3 scripts/egress_drift.py "$tmp/state.json"
+# Windows의 python3는 스토어 연결용 빈 명령일 수 있다: 실제로 실행되는 쪽을 쓴다.
+py=python3; "$py" -c "" 2>/dev/null || py=python
+"$py" scripts/egress_drift.py "$tmp/state.json"
 
 step "기존 환경 plan (No changes 여야 함)"
 terraform plan -input=false -lock=false -detailed-exitcode -var manage_extra_nics=false >/dev/null && echo "No changes"

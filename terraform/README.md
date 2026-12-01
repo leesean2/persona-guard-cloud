@@ -1,7 +1,7 @@
 # persona-guard 인프라 (Terraform / Solid Cloud)
 
-Solid Cloud(Apache CloudStack)에 만든 3계층 구성을 코드로 옮긴 것이다. **1단계(골격과 plan)** 범위이며,
-VM 안의 앱 배포(cloud-init), 모니터링, 백업, 인증서는 이후 단계에서 추가한다.
+Solid Cloud(Apache CloudStack)에 만든 3계층 구성을 코드로 옮긴 것이다. VM 안의 설치(앱, DB 복제, HAProxy, 모니터링, 백업)는 `bootstrap.tf`가 콘솔 경로(`infra/manual`)와 같은
+`infra/modules/bootstrap` cloud-init으로 넣는다. edge 인증서는 `tls.tf`의 사설 CA로 발급해 `scripts/deploy-edge-cert.sh`로 배치한다.
 
 ## 구성
 ```
@@ -68,8 +68,10 @@ terraform init
 | TLS | edge의 자체 서명 인증서(2029년 만료) | Terraform 사설 CA + edge 서버 인증서(90일, 만료 30일 전 plan에 재발급) |
 
 - egress 교체도 무중단: 새 규칙(/32)을 먼저 만들고(`legacy_egress=true`), 이전 규칙을 지움(`false`).
-- 80을 닫았으므로 apt는 HTTPS 미러를 써야 한다. db는 외부 통신이 없어서, 업데이트할 때만 `egress`의 db `tcp`에 `"443"`을 잠깐 넣고 apply한 뒤 되돌린다.
-- 인증서 파일은 `terraform/tls/`에 생긴다(git·제출 제외). `persona-guard-ca.crt`를 브라우저(OS) 신뢰 저장소에 등록하고, `edge-fullchain.crt`와 `edge.key`를 edge의 리버스 프록시에 배치한다.
+- 80을 닫았으므로 apt는 같은 미러를 HTTPS로 쓴다. 운영 중인 VM 6대는 2026-12-01에 `/etc/apt/sources.list.d/ubuntu.sources`를 `https://`로 바꿨고(원본은 `.http.bak`), cloud-init(`base.sh.tftpl`)도 같은 변경을 한다.
+- db는 외부 통신이 없다. OS 업데이트(그리고 처음 구축) 때만 `-var db_egress_https=true`로 443을 열고, 끝나면 그 변수 없이 apply해 닫는다. 열려 있는 동안 정책 검사의 db TCP egress deny가 실패하는 것은 의도된 것이다.
+- 인증서 파일은 `terraform/tls/`에 생긴다(git·제출 제외). `scripts/deploy-edge-cert.sh`가 키·인증서 짝과 CA 서명을 확인한 뒤 edge-01 HAProxy에 넣고 무중단 reload, 443에서 새 인증서가 보이는지까지 확인한다(2026-12-01 적용, 이전 자체 서명 인증서는 edge의 `/etc/haproxy/pg.pem.selfsigned.bak`). 재발급(만료 30일 전 plan에 나타남) 뒤에도 apply 후 같은 스크립트를 실행한다. 잊지 않도록 edge가 만료 시각을 지표로 내보내고, 만료 21일 전부터 `TlsCertExpiringSoon` 경보가 운영 채널에 온다.
+- 브라우저 경고를 없애려면 `persona-guard-ca.crt`를 사용자 PC의 신뢰할 수 있는 루트 인증 기관에 등록한다(Windows: `certutil -user -addstore Root persona-guard-ca.crt`). 사용자별로 한 번.
 - 개인키는 tfstate에도 평문으로 남는다. tfstate를 제출·공유하지 않는 이유 중 하나다.
 
 ## SSH 접속 (평소 닫힘, 필요할 때만 열기)
@@ -92,12 +94,18 @@ cp terraform.tfvars.example terraform.tfvars   # 필요하면 값 수정 (커밋
 # 본인 계정의 API 키로 .env.cloudstack 작성 (Accounts → Users → 본인 → Generate New API/Secret Keys)
 set -a; . ./.env.cloudstack; set +a
 terraform init
-terraform plan        # 26개 생성 예정이어야 한다 (네트워크 3, VM 6, 추가 NIC 4, 규칙, 인증서)
-terraform apply
+# terraform.tfvars에 image_tag(main 커밋 SHA)와 ssh_public_key를 넣어야 VM 안까지 설치된다
+terraform plan  -var db_egress_https=true   # db가 apt·이미지를 받을 동안만 443을 연다
+terraform apply -var db_egress_https=true -var expose_ssh=true
+# 5~10분 뒤 VM마다 /var/log/pg-bootstrap.log 마지막 줄이 "... bootstrap done"
+scripts/deploy-edge-cert.sh                 # edge의 임시 자체 서명 인증서를 사설 CA 인증서로 교체
+terraform apply                             # db 443과 공인 22를 다시 닫는다
 scripts/check.sh      # 정적 분석, 정책, 드리프트 점검
 ```
 - 원래 계정에서 상태 파일 없이 `plan`을 돌려 26개 생성, 오류 없음을 확인했다(2026-11-24).
-- **한계: 현재는 OS만 설치된 VM이 만들어진다.** 앱·DB·리버스 프록시 설치를 cloud-init으로 코드화하는 작업이 남아 있다.
+- `image_tag`를 비우면 예전처럼 OS만 설치된 VM이 만들어진다.
+- 새 계정에서 만든 비밀값(DB·JWT·Grafana)은 `bootstrap.tf`의 `random_password`이며, 원래 계정에서 운영 중인 VM의 비밀값(콘솔 경로 `infra/manual` 상태 파일)과는 다르다. 원래 계정의 기존 VM에는 user_data가 적용되지 않으므로(`ignore_changes`) 서로 섞이지 않는다.
+- 클라우드에서 처음부터 끝까지 다시 만드는 시험은 아직 하지 않았다(할당량이 꽉 차 있어 기존 환경을 지워야 함). 렌더링한 스크립트 12종의 `bash -n` 문법 검사와, 오늘 VM에 직접 반영한 내용(apt, 백업, 인증서)이 템플릿과 같은지만 확인했다.
 - 원래 계정에서 콘솔로 만든 환경을 처음 가져올 때만 `-var adopt_existing=true -var manage_extra_nics=false`를 쓴다(이미 완료).
 
 ## 점검 (정적 분석 · 보안 정책 · 드리프트)
@@ -120,7 +128,6 @@ egress `all` 프로토콜, egress 허용 목록(443·123) 밖 포트(80 포함),
 CI에는 클라우드 인증 정보를 두지 않는다. plan이 필요한 검사는 로컬에서만 한다.
 
 ## 알려진 한계
-- 앱 설치와 설정은 아직 코드가 아니다(2단계 cloud-init). 지금 `destroy` 후 `apply`하면 빈 Ubuntu가 만들어진다.
 - `user_data`, `keypair`는 `ignore_changes`라서 import한 VM에는 적용되지 않고, 새로 만들 때만 적용된다.
 - 공인 IP 3개는 네트워크가 자동 할당한 source NAT IP다. 별도 IP가 필요하면 `cloudstack_ipaddress`를 추가한다.
-- 데이터 볼륨, 스냅샷 정책(`cloudstack_snapshot_policy`), 모니터링, TLS 인증서는 후속 단계 범위다.
+- 데이터 볼륨, 스냅샷 정책(`cloudstack_snapshot_policy`)은 없다(디스크 할당량이 꽉 참). DB 백업은 cloud-init의 일일 `pg_dump`다(`docs/availability.md` 4.6).

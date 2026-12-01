@@ -1,8 +1,8 @@
 # 콘솔 배포 경로 (API 키 없이)
 
-Solid Cloud는 이 계정에 CloudStack API 키를 발급하지 않아서, `infra/`의 Terraform이 자원을 직접 만들 수 없습니다.
+처음 배포(2026-11-19) 때는 이 계정에 CloudStack API 키가 없어서 Terraform이 자원을 직접 만들 수 없었습니다. 지금은 API 키로 `terraform/`이 자원을 관리합니다(2026-11-24 이관).
 이 폴더는 **VM 안에 들어갈 설정(cloud-init userdata)만** 만들고, 네트워크·방화벽·VM은 웹 콘솔에서 만듭니다.
-템플릿은 `infra/`와 같은 `modules/bootstrap`을 쓰므로 두 경로가 서로 다른 VM을 만들 수 없습니다.
+템플릿은 `terraform/bootstrap.tf`와 같은 `modules/bootstrap`을 쓰므로 두 경로가 서로 다른 VM을 만들 수 없습니다.
 
 > 이 폴더의 `terraform.tfstate`, `manual.tfvars`, `out/`에는 DB·JWT·Grafana 비밀값이 평문으로 들어갑니다.
 > git(`.gitignore` 처리됨)과 OneDrive 같은 동기화 폴더 밖에 두세요.
@@ -83,4 +83,4 @@ edge-01 재생성 후 포트포워딩 재연결, db-02 수동 승격 등은 [doc
 
 ## 나중에 API 키가 생기면
 
-`infra/`의 Terraform으로 넘어갈 때는 같은 이름·IP로 이미 있는 자원을 `terraform import`로 가져오면 됩니다.
+이미 이관했습니다: `terraform/`이 같은 이름·IP의 자원을 import로 가져왔습니다(`terraform/README.md` "이관 결과").

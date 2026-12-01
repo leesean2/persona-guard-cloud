@@ -63,3 +63,71 @@ variable "adopt_existing" {
   type        = bool
   default     = false
 }
+
+# ---- VM 안의 설치 (bootstrap.tf) ----------------------------------------------
+variable "image_tag" {
+  description = "앱·relay 이미지 태그(main 커밋 SHA, publish 워크플로가 GHCR에 올림). 비어 있으면 cloud-init 없이 빈 Ubuntu로 만든다."
+  type        = string
+  default     = ""
+}
+
+variable "ghcr_owner" {
+  description = "GHCR 이미지 소유자 (ghcr.io/<owner>/persona-guard)"
+  type        = string
+  default     = "leesean2"
+}
+
+variable "ghcr_user" {
+  description = "GHCR 로그인 사용자 (ghcr_token이 있을 때만 사용)"
+  type        = string
+  default     = "leesean2"
+}
+
+variable "ghcr_token" {
+  description = "비공개 GHCR 패키지용 read:packages 토큰. 공개 패키지면 비워 둔다."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "slack_webhook_url" {
+  description = "탐지 알림 Slack Webhook. 비우면 알림은 outbox에만 남는다."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "ops_slack_webhook_url" {
+  description = "장애 경보(운영 채널) Slack Webhook. 비우면 Alertmanager 경보를 보내지 않는다."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "alert_detail" {
+  description = "Slack으로 내보낼 탐지 알림 상세 수준. full은 신고 본문이 외부로 나가므로 막는다."
+  type        = string
+  default     = "reasons"
+  validation {
+    condition     = contains(["minimal", "reasons"], var.alert_detail)
+    error_message = "alert_detail은 minimal 또는 reasons."
+  }
+}
+
+variable "db_primary" {
+  description = "현재 primary DB 노드(db-01 또는 db-02). 장애 전환 뒤 바꿔야 다시 만든 VM이 실제 역할과 맞는다."
+  type        = string
+  default     = "db-01"
+}
+
+variable "admin_cidr" {
+  description = "edge-01의 nftables가 22·443을 받는 출발지 (VPN 사용자는 VR을 거쳐 10.0.0.x로 들어온다)"
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "db_egress_https" {
+  description = "db 계층의 443 egress를 잠깐 열지 여부. 처음 구축(apt, 이미지 pull)과 OS 업데이트 때만 true로 apply하고 끝나면 false로 되돌린다. 열려 있는 동안 정책 검사(deny)가 실패하는 것은 의도된 것이다."
+  type        = bool
+  default     = false
+}

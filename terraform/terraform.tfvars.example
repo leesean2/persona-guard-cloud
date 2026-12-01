@@ -9,3 +9,12 @@
 # expose_ssh           = false   # 필요할 때만 true
 # enable_anti_affinity = false
 # ssh_public_key       = "ssh-ed25519 AAAA... user@host"
+
+# VM 안의 설치(cloud-init, bootstrap.tf). image_tag가 비어 있으면 빈 Ubuntu.
+# image_tag             = "<main 커밋 SHA 40자>"
+# slack_webhook_url     = ""      # 탐지 알림
+# ops_slack_webhook_url = ""      # 장애 경보 (운영 채널)
+# alert_detail          = "reasons"
+# db_primary            = "db-01"
+# admin_cidr            = "10.0.0.0/16"
+# db_egress_https       = false   # 처음 구축·OS 업데이트 때만 true
