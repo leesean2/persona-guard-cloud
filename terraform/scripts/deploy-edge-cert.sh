@@ -26,7 +26,9 @@ cat "$crt" "$key" | ssh "ubuntu@$ip" 'set -e
   if ! sudo docker exec haproxy haproxy -c -q -f /usr/local/etc/haproxy/haproxy.cfg; then
     sudo cp -a /etc/haproxy/pg.pem.prev /etc/haproxy/pg.pem; echo "haproxy 설정 검사 실패: 이전 인증서로 되돌림" >&2; exit 1
   fi
-  sudo docker kill -s USR2 haproxy >/dev/null'   # master-worker reload: 연결을 끊지 않는다
+  sudo docker kill -s USR2 haproxy >/dev/null   # master-worker reload: 연결을 끊지 않는다
+  # 만료 지표를 바로 갱신한다(안 하면 TlsCertExpiringSoon이 다음 정시 cron까지 계속 울린다).
+  if [ -x /usr/local/sbin/pg-cert-metric ]; then sudo /usr/local/sbin/pg-cert-metric; fi'
 
 sleep 2
 served=$(echo | openssl s_client -connect "$ip:443" -CAfile "$ca" -verify_ip "$ip" -verify_return_error 2>/dev/null \

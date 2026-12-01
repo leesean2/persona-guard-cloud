@@ -29,6 +29,8 @@ jobs:
       - name: Install conftest
         run: |
           curl -sSfL -o /tmp/conftest.tgz https://github.com/open-policy-agent/conftest/releases/download/v0.71.1/conftest_0.71.1_Linux_x86_64.tar.gz
+          # 받은 바이너리를 실행하기 전에 릴리스에 게시된 해시와 대조한다(버전을 올리면 해시도 함께 바꾼다).
+          echo "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985  /tmp/conftest.tgz" | sha256sum -c -
           tar -xzf /tmp/conftest.tgz -C /usr/local/bin conftest
       - name: fmt, validate, tflint, policy unit tests
         run: scripts/check.sh --static
