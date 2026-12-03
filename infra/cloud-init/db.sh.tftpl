@@ -104,4 +104,25 @@ chmod 755 /usr/local/sbin/pg-backup
 echo '30 18 * * * root /usr/local/sbin/pg-backup >> /var/log/pg-backup.log 2>&1' > /etc/cron.d/pg-backup   # 03:30 KST
 chmod 644 /etc/cron.d/pg-backup
 
+%{ if offsite_enabled ~}
+# --- Off-account copy: ops-01 reads the newest dump with a key that can run nothing else
+# (pg-offsite on ops-01 pushes it to the backup VM in the capstone project). docs/availability.md 4.6.
+cat > /usr/local/sbin/pg-backup-serve <<'EOF'
+#!/bin/bash
+# name: newest dump's file name (empty if none). get: that dump's bytes.
+set -euo pipefail
+f=$(ls -1t /srv/pgbackup/persona_guard-*.dump 2>/dev/null | head -1 || true)
+case "$${1:-}" in
+  name) [ -z "$f" ] || basename "$f" ;;
+  get) [ -n "$f" ] && exec cat "$f" ;;
+  *) echo "usage: name | get" >&2; exit 2 ;;
+esac
+EOF
+chmod 755 /usr/local/sbin/pg-backup-serve
+echo 'ubuntu ALL=(root) NOPASSWD: /usr/local/sbin/pg-backup-serve' > /etc/sudoers.d/pg-backup-serve
+chmod 440 /etc/sudoers.d/pg-backup-serve
+grep -qF '${offsite_public_key}' /home/ubuntu/.ssh/authorized_keys \
+  || echo 'restrict,from="${ops_db_ip}",command="sudo -n /usr/local/sbin/pg-backup-serve \"$SSH_ORIGINAL_COMMAND\"" ${offsite_public_key}' >> /home/ubuntu/.ssh/authorized_keys
+%{ endif ~}
+
 echo "db bootstrap done"

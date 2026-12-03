@@ -113,3 +113,16 @@ module "ingress" {
   ssh_allowed_cidrs   = var.ssh_allowed_cidrs
   expose_ssh          = var.expose_ssh
 }
+
+# app 계층의 source NAT 주소: ops-01이 계정 밖 백업 VM으로 보낼 때 이 주소로 나간다.
+data "cloudstack_ipaddress" "app" {
+  filter {
+    name  = "associatednetworkid"
+    value = module.network.network_ids["app"]
+  }
+
+  filter {
+    name  = "issourcenat"
+    value = "true"
+  }
+}
