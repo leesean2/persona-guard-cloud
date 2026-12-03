@@ -1,8 +1,8 @@
 #!/bin/bash
 # Off-account DB backup store (terraform-backup/, capstone project, Shared Network).
 # ops-01 pushes each day's dump over sshd on 443 with a key that can only upload; this VM checks it
-# with pg_restore --list and keeps 7 daily, 4 weekly and 12 monthly copies on a data disk that
-# outlives the VM. Restore: docs/availability.md 4.6.
+# with pg_restore --list and keeps 7 daily, 4 weekly and 2 monthly copies on a data disk that
+# outlives the VM. Nothing is kept past ~90 days: the app deletes messages after RETENTION_DAYS (90). Restore: docs/availability.md 4.6.
 set -euxo pipefail
 exec > >(tee -a /var/log/pg-bootstrap.log) 2>&1
 
@@ -50,9 +50,10 @@ day=$${BASH_REMATCH[1]}
 d=/srv/backup
 mountpoint -q "$d" || { echo "data disk not mounted" >&2; exit 1; }
 if [ -e "$d/daily/$name" ]; then cat > /dev/null; echo "already have $name"; exit 0; fi
-tmp=$d/.incoming
+tmp=$(mktemp -p "$d" .incoming.XXXXXX)   # its own file: a manual run may overlap the cron run
+trap 'rm -f "$tmp"' EXIT   # an upload cut off midway leaves nothing behind
 cat > "$tmp"
-pg_restore --list "$tmp" > /dev/null || { rm -f "$tmp"; echo "unreadable archive: $name" >&2; exit 1; }
+pg_restore --list "$tmp" > /dev/null || { echo "unreadable archive: $name" >&2; exit 1; }
 mv "$tmp" "$d/daily/$name"
 # Weekly: one copy per 7 days. Monthly: one per calendar month. Hard links take no extra space.
 last=$(ls -1 "$d/weekly" | sort | tail -1)
@@ -61,7 +62,7 @@ if [ -z "$last" ] || [ $(( ($(date -ud "$day" +%s) - $(date -ud "$${last:14:8}" 
 fi
 ls "$d/monthly/persona_guard-$${day:0:6}"* > /dev/null 2>&1 || ln "$d/daily/$name" "$d/monthly/$name"
 prune() { find "$d/$1" -maxdepth 1 -name 'persona_guard-*.dump' | sort | head -n -"$2" | xargs -r rm --; }
-prune daily 7; prune weekly 4; prune monthly 12
+prune daily 7; prune weekly 4; prune monthly 2   # monthly 2: within the app's 90-day retention
 echo "stored $name ($(stat -c %s "$d/daily/$name") bytes)"
 EOF
 chmod 755 /usr/local/sbin/pg-backup-receive

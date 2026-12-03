@@ -12,8 +12,8 @@ import base64, hashlib, hmac, json, os, sys, urllib.parse, urllib.request
 
 
 def api(command, **params):
-    if not command.startswith("list"):
-        raise SystemExit("read-only: list* 명령만 허용")
+    if not (command.startswith("list") or command == "getVirtualMachineUserData"):
+        raise SystemExit("read-only: list*·getVirtualMachineUserData만 허용")
     params.update(command=command, response="json", apikey=os.environ["CLOUDSTACK_API_KEY"])
     q = "&".join(f"{k}={urllib.parse.quote(str(v), safe='')}" for k, v in sorted(params.items()))
     sig = base64.b64encode(

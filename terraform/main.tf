@@ -42,7 +42,6 @@ module "network" {
   networks         = local.networks
   egress           = local.egress
   egress_hosts     = local.egress_hosts
-  legacy_egress    = var.legacy_egress
 }
 
 resource "cloudstack_ssh_keypair" "this" {
@@ -69,7 +68,7 @@ module "vm" {
   network_id       = module.network.network_ids[each.value.net]
   ip_address       = each.value.ip
 
-  extra_nics = !var.manage_extra_nics ? {} : {
+  extra_nics = {
     for n in compact([each.value.extra_net]) : n => {
       network_id = module.network.network_ids[n]
       ip_address = each.value.extra_ip

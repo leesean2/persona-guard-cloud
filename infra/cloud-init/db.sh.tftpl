@@ -103,8 +103,8 @@ EOF
 chmod 755 /usr/local/sbin/pg-backup
 echo '30 18 * * * root /usr/local/sbin/pg-backup >> /var/log/pg-backup.log 2>&1' > /etc/cron.d/pg-backup   # 03:30 KST
 chmod 644 /etc/cron.d/pg-backup
-
 %{ if offsite_enabled ~}
+
 # --- Off-account copy: ops-01 reads the newest dump with a key that can run nothing else
 # (pg-offsite on ops-01 pushes it to the backup VM in the capstone project). docs/availability.md 4.6.
 cat > /usr/local/sbin/pg-backup-serve <<'EOF'

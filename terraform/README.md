@@ -32,12 +32,15 @@ export CLOUDSTACK_SECRET_KEY="..."
 ```bash
 cd terraform
 terraform init
-./import.sh          # 인증 정보를 불러와 plan 실행 (기존 리소스는 imports.tf의 import 블록이 가져옴)
+set -a; . ./.env.cloudstack; set +a
+terraform plan       # 평소에는 No changes
 ```
+- apply한 뒤에는 `PG_STATE_PASSPHRASE=... scripts/backup-state.sh <USB 폴더> 10.0.13.62`로 state와 비밀값의 암호화 사본을 남긴다(암호는 이 PC가 아닌 곳에 보관).
+- VM의 user_data는 `ignore_changes`라 tfvars·템플릿 변경이 운영 VM에 자동 반영되지 않는다. `scripts/check.sh`의 "user_data 드리프트" 단계가 코드와 다른 스크립트로 떠 있는 VM을 알려 준다.
 
 
 ## 이관 결과 (2026-11-24)
-콘솔에서 만든 리소스를 모두 Terraform 상태로 옮겼고, 이후 `./import.sh`(plan)는 **No changes**다.
+콘솔에서 만든 리소스를 모두 Terraform 상태로 옮겼다. 이관에 쓴 `imports.tf`·`import.sh`와 `adopt_existing`·`manage_extra_nics`·`legacy_egress` 변수는 2026-12-03 재구축 뒤 삭제했다(아래는 기록).
 
 | 리소스 | 방법 | 결과 |
 |---|---|---|
@@ -46,7 +49,7 @@ terraform init
 | egress 규칙 3세트 (80, 443/TCP, 123/UDP) | 무중단 교체 | `/25` 두 개로 새 규칙 생성 → 기존 `/24` 규칙은 API로 삭제 |
 | 추가 NIC 4개 | 관리 제외 (`manage_extra_nics=false`) | 프로바이더가 import 미지원. 새로 구축할 때만 true |
 
-> 2026-12-03 재구축 이후로는 추가 NIC도 Terraform이 만들고 관리한다(아래 "재구축 기록"). 지금 `-var manage_extra_nics=false`로 apply하면 계층 간 NIC 4개가 삭제되어 app·ops가 DB에 닿지 못한다. 이 변수는 기본값(true)으로 둔다.
+> 2026-12-03 재구축 이후로는 추가 NIC도 Terraform이 만들고 관리한다(아래 "재구축 기록"). VM·NIC·디스크를 지우거나 교체하는 plan은 정책 검사(`check.sh`)에서 deny된다.
 
 ### 무중단 교체를 한 이유와 방식
 - 방화벽·egress 규칙은 프로바이더가 import를 지원하지 않는다.
@@ -91,7 +94,7 @@ terraform apply                         # 다시 닫기
 - 443 포트 포워딩은 22를 여닫는 동안 그대로 유지된다(`vm_guest_ip = ""` 명시로 불필요한 재생성 방지).
 
 ## 다른 계정에서 처음부터 재현하기
-같은 코드로 새 계정(Solid Cloud)에 전체 구성을 만든다. `imports.tf`는 `adopt_existing = false`(기본)라 아무 일도 하지 않는다.
+같은 코드로 새 계정(Solid Cloud)에 전체 구성을 만든다.
 ```bash
 cd terraform
 cp terraform.tfvars.example terraform.tfvars   # 필요하면 값 수정 (커밋 금지)
@@ -110,7 +113,6 @@ scripts/check.sh      # 정적 분석, 정책, 드리프트 점검
 - `image_tag`를 비우면 예전처럼 OS만 설치된 VM이 만들어진다.
 - 새 계정에서 만든 비밀값(DB·JWT·Grafana)은 `bootstrap.tf`의 `random_password`이며, 원래 계정에서 운영 중인 VM의 비밀값(콘솔 경로 `infra/manual` 상태 파일)과는 다르다. 원래 계정의 기존 VM에는 user_data가 적용되지 않으므로(`ignore_changes`) 서로 섞이지 않는다.
 - 이 절차는 2026-12-03 원래 계정에서 실제로 처음부터 끝까지 거쳤다(아래 "재구축 기록").
-- 원래 계정에서 콘솔로 만든 환경을 처음 가져올 때만 `-var adopt_existing=true -var manage_extra_nics=false`를 썼다(완료. 재구축 이후에는 쓰지 않는다).
 
 ## 재구축 기록 (2026-12-03)
 - **경위:** 2026-12-02, 상태 파일이 없는 오래된 사본에서 plan을 보고 운영 VM을 관리되지 않는 잔여물로 잘못 판단해 삭제했다. 오래된 사본의 설정으로 다시 만들었으나 이 저장소의 보안 강화가 빠져 있었다. 삭제된 VM의 DB 데이터와 VM 안의 백업(`/srv/pgbackup`)은 복구하지 못했다.
