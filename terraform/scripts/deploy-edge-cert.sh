@@ -3,7 +3,7 @@
 # 실행 시점: 새로 구축한 apply 직후, 그리고 만료 30일 전 plan/apply로 재발급된 뒤.
 # 전제: VPN 연결, 공인 22 열림(-var expose_ssh=true), edge-01에 SSH 키 등록.
 #   scripts/deploy-edge-cert.sh            # 공인 IP는 terraform output에서 읽음
-#   scripts/deploy-edge-cert.sh 10.0.1.104
+#   scripts/deploy-edge-cert.sh 10.0.1.74
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

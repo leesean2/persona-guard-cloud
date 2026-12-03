@@ -37,10 +37,11 @@ Solid Cloud 배포(VM 6대, 계정 할당량 CPU 8 / RAM 16 GB / 디스크 120 G
 | **DB 장애 전환 훈련** (db-01 정지 → db-02 승격 → 앱 전환) | 서비스 중단 34.7초(명령 실수로 약 20초 추가, 절차대로면 15초 안팎). 데이터 손실 없음(5건 → 승격 후 쓰기 포함 6건) |
 | db-01을 새 primary(db-02)의 대기 서버로 재구성 | 무중단, 복제 `streaming` 복원 |
 | 앱 이미지 무중단 교체(한 대씩) 중 요청 | 43/43 성공 |
+| **DB 장애 전환 훈련 2차** (2026-12-03, 재구축한 환경 10.0.1.74) | 경보 확인을 위해 승격을 `DbNoPrimary`가 Slack에 올 때까지(42초) 미룸. 승격부터 앱 2대 전환까지 약 50초, 측정된 실패 구간 65.9초. 데이터 손실 없음(정지 직전·승격 직후 표시 신고 모두 새 primary에 존재). db-01 standby 재구성 후 `streaming`, 이후 쓰기도 복제 확인 |
 
 ## 4. 장애 대응 절차
 
-아래 명령은 VPN 연결 상태의 bash 기준입니다(Git Bash, WSL 등. `ssh ubuntu@10.0.1.104` = edge-01, 나머지는 edge를 경유).
+아래 명령은 VPN 연결 상태의 bash 기준입니다(Git Bash, WSL 등. `ssh ubuntu@10.0.1.74` = edge-01, 나머지는 edge를 경유).
 Windows PowerShell 5.1은 따옴표가 섞인 인자를 ssh에 넘길 때 깨뜨리므로 4.3의 여러 줄 명령은 bash에서 실행하세요.
 
 ### 4.1 앱 노드 한 대 다운
@@ -48,15 +49,15 @@ Windows PowerShell 5.1은 따옴표가 섞인 인자를 ssh에 넘길 때 깨뜨
 자동입니다. 확인과 수동 재시작만 하면 됩니다.
 
 ```bash
-ssh ubuntu@10.0.1.104 "curl -s 172.16.2.11:8080/ready; echo; curl -s 172.16.2.12:8080/ready"
-ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   # 필요 시
+ssh ubuntu@10.0.1.74 "curl -s 172.16.2.11:8080/ready; echo; curl -s 172.16.2.12:8080/ready"
+ssh -J ubuntu@10.0.1.74 ubuntu@172.16.2.11 "sudo docker start persona-guard"   # 필요 시
 ```
 
 ### 4.2 edge-01 다운
 
-1. **먼저 재부팅:** 콘솔 → Instances → edge-01 → Reboot. 약 50초 뒤 `curl -k https://10.0.1.104/ready`가 `ready`면 끝입니다.
+1. **먼저 재부팅:** 콘솔 → Instances → edge-01 → Reboot. 약 50초 뒤 `curl -k https://10.0.1.74/ready`가 `ready`면 끝입니다.
 2. **VM이 망가졌으면 재생성:** `pg-deploy\infra\manual\out\edge-01.userdata.sh`로 같은 오퍼링(Medium), 같은 NIC(pg-dmz 172.16.1.10 기본, pg-app 172.16.2.10)로 다시 만듭니다. 절차는 `infra/manual/README.md`.
-3. **포트포워딩 다시 연결:** 포트포워딩 규칙은 VM에 묶여 있어서, 재생성하면 공인 IP 10.0.1.104의 443·22 규칙을 새 edge-01로 다시 만들어야 합니다. 방화벽 규칙은 그대로입니다.
+3. **포트포워딩 다시 연결:** 포트포워딩 규칙은 VM에 묶여 있어서, 재생성하면 공인 IP 10.0.1.74의 443·22 규칙을 새 edge-01로 다시 만들어야 합니다. 방화벽 규칙은 그대로입니다.
 4. Slack이 켜진 userdata라 alert-relay도 함께 올라옵니다.
 
 ### 4.3 db-01 다운 (수동 승격)
@@ -66,14 +67,14 @@ ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   
 1. **db-01이 다시 primary로 살아나지 않게 막기:** 접속이 되면 `sudo docker stop postgres`, 안 되면 콘솔에서 VM을 Stop합니다. 두 대가 동시에 primary면 데이터가 갈라집니다.
 2. **db-02 승격:**
    ```bash
-   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
+   ssh -J ubuntu@10.0.1.74,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
      "sudo docker exec -u postgres postgres pg_ctl promote -D /var/lib/postgresql/data && sleep 2 && \
       sudo docker exec postgres psql -U persona -d persona_guard -tAc 'select pg_is_in_recovery()'"   # f 가 나와야 함
    ```
 3. **앱 두 대의 DB 주소를 한 대씩 바꾸고 재시작:**
    ```bash
    for ip in 172.16.2.11 172.16.2.12; do
-     ssh -J ubuntu@10.0.1.104 ubuntu@$ip 'img=$(sudo docker inspect -f "{{.Config.Image}}" persona-guard) && \
+     ssh -J ubuntu@10.0.1.74 ubuntu@$ip 'img=$(sudo docker inspect -f "{{.Config.Image}}" persona-guard) && \
        sudo sed -i "s/@172.16.3.10:/@172.16.3.11:/" /etc/persona-guard/app.env && \
        sudo docker stop -t 30 persona-guard && sudo docker rm persona-guard && \
        sudo docker run -d --name persona-guard --restart unless-stopped --stop-timeout 30 --network host \
@@ -83,11 +84,11 @@ ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   
 4. **대기 서버 다시 만들기 (무중단):** 옛 primary(db-01)의 데이터는 장애 시점에 멈춘 사본이라 지우고 새 primary에서 복제해 받습니다.
    ```bash
    # 새 primary(db-02): 옛 primary가 복제 접속할 수 있게 허용 (이 저장소로 만든 VM은 이미 두 IP 모두 허용)
-   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
+   ssh -J ubuntu@10.0.1.74,ubuntu@172.16.2.20 ubuntu@172.16.3.11 \
      "sudo grep -q 172.16.3.10/32 /srv/pgdata/pg_hba.conf || echo 'host replication replicator 172.16.3.10/32 scram-sha-256' | sudo tee -a /srv/pgdata/pg_hba.conf; \
       sudo docker exec postgres psql -U persona -d persona_guard -tAc 'select pg_reload_conf()'"
    # 옛 primary(db-01): 데이터 삭제 -> pg_basebackup -> standby로 기동
-   ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.10 'set -e
+   ssh -J ubuntu@10.0.1.74,ubuntu@172.16.2.20 ubuntu@172.16.3.10 'set -e
      RP=$(sudo grep -oP "PASSWORD '"'"'\K[^'"'"']+" /srv/pg-init/10-replication.sh)
      sudo docker rm -f postgres; sudo find /srv/pgdata -mindepth 1 -delete
      sudo docker run --rm --network host --user 70:70 -e PGPASSWORD="$RP" -v /srv/pgdata:/var/lib/postgresql/data \
@@ -97,9 +98,9 @@ ssh -J ubuntu@10.0.1.104 ubuntu@172.16.2.11 "sudo docker start persona-guard"   
        -c shared_buffers=512MB -c effective_cache_size=1GB -c wal_keep_size=1GB -c max_wal_senders=5'
    ```
    새 primary에서 `select client_addr, state from pg_stat_replication`이 `172.16.3.10|streaming`이면 끝입니다.
-5. **재배포 설정 맞추기:** `manual.tfvars`에 `db_primary = "db-02"`를 넣고 다시 렌더링합니다. 그래야 VM을 다시 만들 때 앱이 db-02를 쓰고, db-01은 db-02의 대기 서버로 만들어집니다.
+5. **재배포 설정 맞추기:** `terraform/terraform.tfvars`에 `db_primary = "db-02"`를 넣습니다(콘솔 경로면 `manual.tfvars`에 넣고 다시 렌더링). 그래야 VM을 다시 만들 때 앱이 db-02를 쓰고, db-01은 db-02의 대기 서버로 만들어집니다. 실행 중인 VM은 바뀌지 않으므로 plan은 No changes입니다.
 
-> **2026-11-19 이후 현재 역할:** 위 훈련으로 **db-02(172.16.3.11)가 primary, db-01(172.16.3.10)이 standby**입니다.
+> **현재 역할 (2026-12-03 훈련 이후):** **db-02(172.16.3.11)가 primary, db-01(172.16.3.10)이 standby**이고, 일일 백업은 standby인 db-01에서 돕니다.
 > 반대 방향 장애가 나면 같은 절차에서 두 IP와 노드 이름을 바꿔 적용합니다.
 
 ### 4.4 VR 다운
@@ -165,7 +166,7 @@ edge의 방화벽은 8082를 앱 서버에만, 8083을 ops-01에만 엽니다. �
 복원 (예: standby db-01의 최신 백업을 새 빈 DB에 복원):
 
 ```bash
-ssh -J ubuntu@10.0.1.104,ubuntu@172.16.2.20 ubuntu@172.16.3.10
+ssh -J ubuntu@10.0.1.74,ubuntu@172.16.2.20 ubuntu@172.16.3.10
 d=$(sudo sh -c 'ls -1t /srv/pgbackup/persona_guard-*.dump | head -1')
 # 대상 DB가 비어 있어야 한다. 운영 DB에 되돌릴 때는 앱 두 대를 멈춘 뒤 primary에서
 #   docker exec postgres dropdb -U persona persona_guard && docker exec postgres createdb -U persona persona_guard
@@ -197,7 +198,7 @@ sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U person
 
 서비스(웹 443)와 관리 접속(SSH 22)은 **학교 OpenVPN에 연결한 사용자만** 쓸 수 있습니다. 의도한 구성입니다.
 
-- **이유:** Solid Cloud의 "공인 IP" `10.0.1.104`는 사설 대역(`10.0.0.0/16`) 주소라 인터넷에서는 경로가 없습니다. VPN 클라이언트(예: `10.8.0.x`)는 VPN 서버가 `10.0.0.x`로 바꿔 내보내고, 공인 IP의 방화벽 규칙은 `10.0.0.0/16`에서 오는 TCP 22·443만 허용합니다.
+- **이유:** Solid Cloud의 "공인 IP" `10.0.1.74`는 사설 대역(`10.0.0.0/16`) 주소라 인터넷에서는 경로가 없습니다. VPN 클라이언트(예: `10.8.0.x`)는 VPN 서버가 `10.0.0.x`로 바꿔 내보내고, 공인 IP의 방화벽 규칙은 `10.0.0.0/16`에서 오는 TCP 22·443만 허용합니다.
 - **장점:** 신고자·분석가가 공유 토큰(SSO 미연결)을 쓰는 단계에서 서비스가 인터넷에 노출되지 않습니다.
 - **사용 조건:** 신고자와 분석가 모두 VPN 연결이 전제입니다. 사용 안내에 "접속이 안 되면 VPN 연결부터 확인"을 넣어 두세요.
 
@@ -207,7 +208,7 @@ SSH와 웹(`/ready`)이 **동시에** 시간 초과로 실패하면 서버 장�
 
 ```powershell
 route print 10.0.*                          # 10.0.0.0 경로가 없으면 VPN 미연결
-Test-NetConnection 10.0.1.104 -Port 443     # TcpTestSucceeded : True 면 경로 정상
+Test-NetConnection 10.0.1.74 -Port 443     # TcpTestSucceeded : True 면 경로 정상
 ```
 
 VPN이 연결되어 있는데도 실패하면 4.2(edge-01)와 4.4(VR) 순서로 확인합니다. 콘솔(`dku.kloud.zone`)은 학교 공용 주소라 VPN 없이도 열립니다.
@@ -218,7 +219,7 @@ VPN이 연결되어 있는데도 실패하면 4.2(edge-01)와 4.4(VR) 순서로 
 
 | 방법 | 내용 | 필요한 것 |
 |---|---|---|
-| 학교 NAT (정석) | 학교 방화벽에서 실제 공인 IP의 443을 `10.0.1.104:443`으로 넘김. 우리 쪽은 443 허용 범위만 넓히고 22는 VPN 전용 유지 | 학교 관리자 승인과 작업 |
+| 학교 NAT (정석) | 학교 방화벽에서 실제 공인 IP의 443을 `10.0.1.74:443`으로 넘김. 우리 쪽은 443 허용 범위만 넓히고 22는 VPN 전용 유지 | 학교 관리자 승인과 작업 |
 | 외부 터널 | edge-01이 Cloudflare Tunnel 같은 서비스로 나가는 연결을 만들고 사용자는 그 도메인으로 접속. DMZ egress 규칙 추가 | 학교 정책상 허용 여부 확인, 도메인, 터널 서비스 계정 |
 
 어느 방법이든 공개 전에 함께 해야 할 것:
