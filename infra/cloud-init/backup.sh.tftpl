@@ -1,0 +1,113 @@
+#!/bin/bash
+# Off-account DB backup store (terraform-backup/, capstone project, Shared Network).
+# ops-01 pushes each day's dump over sshd on 443 with a key that can only upload; this VM checks it
+# with pg_restore --list and keeps 7 daily, 4 weekly and 12 monthly copies on a data disk that
+# outlives the VM. Restore: docs/availability.md 4.6.
+set -euxo pipefail
+exec > >(tee -a /var/log/pg-bootstrap.log) 2>&1
+
+hostnamectl set-hostname pg-backup
+retry() { for _ in $(seq 1 30); do "$@" && return 0; sleep 10; done; return 1; }
+
+# --- Admin login: SSH key only ---
+install -d -m 700 -o ubuntu -g ubuntu /home/ubuntu/.ssh
+grep -qxF '${ssh_public_key}' /home/ubuntu/.ssh/authorized_keys 2>/dev/null \
+  || echo '${ssh_public_key}' >> /home/ubuntu/.ssh/authorized_keys
+chown ubuntu:ubuntu /home/ubuntu/.ssh/authorized_keys
+chmod 600 /home/ubuntu/.ssh/authorized_keys
+
+# --- Data disk: Terraform attaches it right after the VM is created. A disk that already has a
+# filesystem (the VM was re-created) is mounted as it is, never formatted. ---
+root=$(lsblk -no PKNAME "$(findmnt -no SOURCE /)")
+disk=""
+for _ in $(seq 1 120); do
+  disk=$(lsblk -dnpo NAME,TYPE | awk '$2 == "disk" {print $1}' | grep -vx "/dev/$root" | head -1 || true)
+  [ -n "$disk" ] && break
+  sleep 5
+done
+[ -n "$disk" ] || { echo "data disk never appeared" >&2; exit 1; }
+blkid "$disk" >/dev/null || mkfs.ext4 -L pgbackup "$disk"
+install -d /srv/backup
+grep -q ' /srv/backup ' /etc/fstab || echo 'LABEL=pgbackup /srv/backup ext4 defaults,nofail 0 2' >> /etc/fstab
+mount -a
+mountpoint -q /srv/backup
+
+# --- Packages (pg_restore to check each dump) ---
+sed -i -E 's#^URIs: http://#URIs: https://#' /etc/apt/sources.list.d/ubuntu.sources
+retry apt-get update
+DEBIAN_FRONTEND=noninteractive retry apt-get install -y nftables postgresql-client-16
+
+# --- Receiver: user pgbackup may only run pg-backup-receive, from the app tier's NAT address ---
+id pgbackup >/dev/null 2>&1 || useradd --system --home-dir /srv/backup --shell /bin/sh pgbackup
+install -d -o pgbackup -g pgbackup -m 750 /srv/backup /srv/backup/daily /srv/backup/weekly /srv/backup/monthly
+cat > /usr/local/sbin/pg-backup-receive <<'EOF'
+#!/bin/bash
+# Forced command for ops-01's key. stdin: one pg_dump -Fc archive. $1: its file name.
+set -euo pipefail
+name=$${1:-}
+[[ "$name" =~ ^persona_guard-([0-9]{8})T[0-9]{6}Z\.dump$ ]] || { echo "bad name: $name" >&2; exit 2; }
+day=$${BASH_REMATCH[1]}
+d=/srv/backup
+mountpoint -q "$d" || { echo "data disk not mounted" >&2; exit 1; }
+if [ -e "$d/daily/$name" ]; then cat > /dev/null; echo "already have $name"; exit 0; fi
+tmp=$d/.incoming
+cat > "$tmp"
+pg_restore --list "$tmp" > /dev/null || { rm -f "$tmp"; echo "unreadable archive: $name" >&2; exit 1; }
+mv "$tmp" "$d/daily/$name"
+# Weekly: one copy per 7 days. Monthly: one per calendar month. Hard links take no extra space.
+last=$(ls -1 "$d/weekly" | sort | tail -1)
+if [ -z "$last" ] || [ $(( ($(date -ud "$day" +%s) - $(date -ud "$${last:14:8}" +%s)) / 86400 )) -ge 7 ]; then
+  ln "$d/daily/$name" "$d/weekly/$name"
+fi
+ls "$d/monthly/persona_guard-$${day:0:6}"* > /dev/null 2>&1 || ln "$d/daily/$name" "$d/monthly/$name"
+prune() { find "$d/$1" -maxdepth 1 -name 'persona_guard-*.dump' | sort | head -n -"$2" | xargs -r rm --; }
+prune daily 7; prune weekly 4; prune monthly 12
+echo "stored $name ($(stat -c %s "$d/daily/$name") bytes)"
+EOF
+chmod 755 /usr/local/sbin/pg-backup-receive
+install -d -m 755 /etc/ssh/authorized_keys
+echo 'restrict,from="${upload_from}",command="/usr/local/sbin/pg-backup-receive \"$SSH_ORIGINAL_COMMAND\"" ${offsite_public_key}' \
+  > /etc/ssh/authorized_keys/pgbackup
+chmod 644 /etc/ssh/authorized_keys/pgbackup
+
+# sshd on 22 (admins) and 443 (uploads). Plain ssh.service: socket activation would ignore Port.
+cat > /etc/ssh/sshd_config.d/60-pg-backup.conf <<'EOF'
+Port 22
+Port 443
+PasswordAuthentication no
+Match User pgbackup
+  AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+  AllowTcpForwarding no
+  X11Forwarding no
+EOF
+sshd -t
+systemctl disable --now ssh.socket || true
+systemctl enable ssh.service
+systemctl restart ssh.service
+
+# --- Host firewall: this VM sits on the campus network (Shared Network) ---
+cat > /etc/nftables.conf <<'EOF'
+#!/usr/sbin/nft -f
+flush ruleset
+table inet filter {
+  chain input {
+    type filter hook input priority 0; policy drop;
+    ct state established,related accept
+    iif lo accept
+    ip protocol icmp accept
+    udp dport 68 accept
+    ip saddr ${admin_cidr} tcp dport 22 accept
+    ip saddr ${upload_from} tcp dport 443 accept
+  }
+  chain forward {
+    type filter hook forward priority 0; policy drop;
+  }
+  chain output {
+    type filter hook output priority 0; policy accept;
+  }
+}
+EOF
+systemctl enable --now nftables
+nft -f /etc/nftables.conf
+
+echo "backup bootstrap done"

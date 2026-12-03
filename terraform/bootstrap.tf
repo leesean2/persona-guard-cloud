@@ -45,4 +45,13 @@ module "bootstrap" {
   replication_password  = random_password.replication.result
   jwt_secret            = random_password.jwt.result
   grafana_password      = random_password.grafana.result
+  offsite_host          = var.offsite_host
+  offsite_private_key   = tls_private_key.offsite.private_key_openssh
+  offsite_public_key    = tls_private_key.offsite.public_key_openssh
+}
+
+# ops-01's key for the off-account backup copy: reads the newest dump on the DB nodes and uploads it
+# to the backup VM (terraform-backup/). Each side accepts this key for that one command only.
+resource "tls_private_key" "offsite" {
+  algorithm = "ED25519"
 }

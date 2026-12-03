@@ -131,3 +131,9 @@ variable "db_egress_https" {
   type        = bool
   default     = false
 }
+
+variable "offsite_host" {
+  description = "계정 밖 백업 VM 주소 (terraform-backup/의 출력 backup_ip). 비우면 계정 밖 사본을 만들지 않는다."
+  type        = string
+  default     = ""
+}

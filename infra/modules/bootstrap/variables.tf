@@ -47,3 +47,26 @@ variable "db_primary" {
     error_message = "db_primary must be db-01 or db-02."
   }
 }
+
+# Off-account backup copy (terraform-backup/): ops-01 pulls the newest dump from the standby and
+# pushes it to the backup VM. Empty host = no off-account copy (the console path, a new account).
+variable "offsite_host" {
+  type        = string
+  default     = ""
+  description = "Backup VM address (capstone project, Shared Network). Empty = disabled."
+}
+variable "offsite_port" {
+  type        = number
+  default     = 443
+  description = "Port the backup VM's sshd receives on (443: the only TCP port the app tier may send to)."
+}
+variable "offsite_private_key" {
+  type        = string
+  default     = ""
+  sensitive   = true
+  description = "ops-01's key for the DB nodes (dump read only) and the backup VM (upload only)."
+}
+variable "offsite_public_key" {
+  type    = string
+  default = ""
+}

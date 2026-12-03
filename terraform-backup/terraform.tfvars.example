@@ -1,0 +1,6 @@
+# 복사해서 terraform.tfvars로 쓰고 커밋하지 않는다 (.gitignore에 포함).
+main_state_path = "C:/path/to/persona-guard-state/terraform.tfstate"
+network_id      = "<capstone 프로젝트의 Shared Network ID>"
+ssh_public_key  = "ssh-ed25519 AAAA... user@host"
+# project    = "capstone"
+# admin_cidr = "10.0.0.0/16"

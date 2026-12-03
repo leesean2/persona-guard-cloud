@@ -173,6 +173,14 @@ d=$(sudo sh -c 'ls -1t /srv/pgbackup/persona_guard-*.dump | head -1')
 sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U persona -d persona_guard --no-owner --exit-on-error
 ```
 
+**계정 밖 사본 (2026-12-03, `terraform-backup/`):** 12-02 사고처럼 운영 VM이 한꺼번에 지워져도 백업이 남도록, `capstone` 프로젝트의 백업 VM `pg-backup`(10.0.13.62, Small, 데이터 디스크 20 GB)에 매일 사본을 둡니다.
+
+- **경로:** ops-01이 04:30(KST, `/etc/cron.d/pg-offsite`)에 `/usr/local/sbin/pg-offsite`를 실행합니다. DB NIC로 두 DB 노드에서 가장 새 덤프를 받아(그 키는 `pg-backup-serve name|get`만 실행 가능) 443/TCP로 백업 VM에 올립니다(그 키는 `pg-backup-receive`만 실행 가능). 방화벽 정책은 바꾸지 않았습니다. app 계층에 이미 허용된 443 egress를 씁니다.
+- **백업 VM:** sshd가 22(관리자, 10.0.0.0/16)와 443(업로드, app 계층 NAT 주소 10.0.1.93에서만)을 받습니다. 받은 파일을 `pg_restore --list`로 확인한 뒤 `/srv/backup/{daily,weekly,monthly}`에 **일 7 · 주 4 · 월 12개**를 하드 링크로 보관합니다. 데이터 디스크는 VM과 따로 있고, VM을 다시 만들어도 포맷하지 않습니다. 두 리소스 모두 `prevent_destroy`가 걸려 있습니다.
+- **경보:** 26시간 넘게 복사가 안 되면 `DbOffsiteBackupStale`, 기록이 없으면 `DbOffsiteBackupMissing`. 로그는 ops-01의 `/var/log/pg-offsite.log`이고, 즉시 복사는 ops-01에서 `sudo /usr/local/sbin/pg-offsite`로 합니다.
+- **사본에서 복원:** VPN에 연결한 PC에서 `scp ubuntu@10.0.13.62:/srv/backup/daily/<파일> .`(`sudo` 권한이 필요하면 먼저 VM에서 `/tmp`로 복사)로 가져온 뒤, 위의 `pg_restore` 절차를 따릅니다.
+- **구축:** `terraform/`에서 `tls_private_key.offsite`를 만들고, `terraform-backup/`(별도 state)에서 VM과 디스크를 만든 뒤, 출력 `backup_ip`를 `terraform/`의 `offsite_host`에 넣습니다. 이미 떠 있는 ops-01·DB VM에는 user_data가 다시 적용되지 않으므로, 렌더링된 cloud-init의 해당 부분만 실행했습니다.
+
 **복원 훈련 (2026-12-01, Solid Cloud db-01):** 최신 백업(59 KB)을 네트워크 없는 임시 PostgreSQL 16 컨테이너에 복원하고, 운영 중인 standby와 테이블별 행 수를 비교했습니다.
 
 | 항목 | 결과 |
@@ -184,14 +192,14 @@ sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U person
 
 **한계**
 
-- 백업은 standby VM의 루트 디스크에만 있습니다. standby VM을 잃으면 백업도 사라집니다(그때 primary의 데이터는 살아 있음). 학교 클라우드 밖으로 내보내는 사본은 없습니다(DB 계층은 외부 통신이 막혀 있고 디스크 할당량이 꽉 참).
+- 계정 밖 사본(아래)은 같은 학교 클라우드 안에 있습니다. 학교 클라우드 전체를 잃는 경우는 막지 못합니다.
 - 두 노드가 모두 primary이거나 standby가 없으면 백업이 만들어지지 않습니다. 그런 상태는 `DbTwoPrimaries`·`DbReplicationMissing`이 먼저 알리고, 26시간이 지나면 `DbBackupStale`이 울립니다.
 - 백업이 성공하면 `pg-backup`이 마지막 성공 시각을 node-exporter textfile 지표(`pg_backup_last_success_timestamp_seconds`)로 남기고, ops-01이 이를 감시합니다(2026-12-01 반영).
 
 ## 5. 아직 없는 것
 
 - **인증서 신뢰 등록:** edge는 사설 CA 인증서를 씁니다(2026-12-01). 브라우저 경고를 없애려면 사용자 PC마다 `persona-guard-ca.crt`를 신뢰 저장소에 등록해야 합니다(`terraform/README.md`).
-- **백업 외부 보관:** 4.6의 한계.
+- **학교 클라우드 밖 백업:** 4.6의 계정 밖 사본도 같은 클라우드 안에 있습니다.
 - **비밀값 교체 절차:** DB·JWT·Grafana 비밀번호와 Slack Webhook을 바꾸는 자동화가 없습니다(userdata 재렌더링 + VM별 수동 반영).
 
 ## 6. 접속 범위: 학교 VPN 사용자 전용

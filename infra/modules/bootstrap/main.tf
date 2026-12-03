@@ -31,6 +31,7 @@ locals {
   # operations channel). A relay of their own, so detection alerts and infrastructure alerts
   # cannot end up in each other's channel.
   ops_alerts_enabled = var.ops_slack_webhook_url != ""
+  offsite_enabled    = var.offsite_host != ""
 
   # The DB roles: which node the apps write to and which one replicates from it.
   db_primary_ip = var.db_primary == "db-01" ? local.ip.db1 : local.ip.db2
@@ -103,6 +104,9 @@ locals {
         standby_ip           = local.db_standby_ip
         db_password          = var.db_password
         replication_password = var.replication_password
+        offsite_enabled      = local.offsite_enabled
+        offsite_public_key   = trimspace(var.offsite_public_key)
+        ops_db_ip            = local.ip.ops_db
         replication_init = trimsuffix(templatefile("${path.module}/../../pg-replication-init.sh.tftpl", {
           replication_password = var.replication_password
           replica_ips          = [local.ip.db1, local.ip.db2]
@@ -120,6 +124,11 @@ locals {
         grafana_password   = var.grafana_password
         ops_alerts_enabled = local.ops_alerts_enabled
         ops_relay_url      = "http://${local.ip.edge_app}:8083/hook"
+        offsite_enabled    = local.offsite_enabled
+        offsite_host       = var.offsite_host
+        offsite_port       = var.offsite_port
+        offsite_key        = trimspace(var.offsite_private_key)
+        db_ips             = [local.ip.db1, local.ip.db2]
         node_targets = {
           "edge-01" = local.ip.edge_app
           "app-01"  = local.ip.app_app[0]

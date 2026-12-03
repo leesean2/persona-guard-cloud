@@ -17,3 +17,13 @@ output "public_ip" {
   description = "dmz 공인 IP (scripts/deploy-edge-cert.sh가 사용)"
   value       = data.cloudstack_ipaddress.dmz.ip_address
 }
+
+output "app_source_nat_ip" {
+  description = "app 계층이 밖으로 나갈 때의 주소 (백업 VM이 443을 이 주소에서만 받는다)"
+  value       = data.cloudstack_ipaddress.app.ip_address
+}
+
+output "offsite_public_key" {
+  description = "ops-01의 백업 전송 키 (terraform-backup/이 백업 VM에 등록)"
+  value       = tls_private_key.offsite.public_key_openssh
+}

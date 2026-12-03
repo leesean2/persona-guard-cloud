@@ -186,6 +186,22 @@ groups:
         annotations:
           summary: "DB 백업 기록이 없습니다. 하루 넘게 성공한 백업이 없습니다."
           action: "standby가 있는지(DbReplicationMissing), standby의 /etc/cron.d/pg-backup과 /var/log/pg-backup.log를 확인하세요."
+%{ if offsite_enabled ~}
+      - alert: DbOffsiteBackupStale
+        expr: time() - max(pg_offsite_last_success_timestamp_seconds) > 26 * 3600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "DB 백업이 {{ $value | humanizeDuration }} 동안 계정 밖(capstone 백업 VM)으로 복사되지 않았습니다. 지금은 사본이 standby VM 안에만 있습니다."
+          action: "ops-01의 /var/log/pg-offsite.log를 확인하고 sudo /usr/local/sbin/pg-offsite 로 다시 실행하세요 (백업 VM ${offsite_host}:${offsite_port})."
+      - alert: DbOffsiteBackupMissing
+        expr: absent(pg_offsite_last_success_timestamp_seconds)
+        for: 26h
+        labels: { severity: warning }
+        annotations:
+          summary: "계정 밖 DB 백업 기록이 없습니다. 하루 넘게 복사에 성공하지 못했습니다."
+          action: "ops-01의 /var/log/pg-offsite.log를 확인하고 sudo /usr/local/sbin/pg-offsite 로 다시 실행하세요."
+%{ endif ~}
       - alert: TlsCertExpiringSoon
         expr: min(pg_tls_cert_not_after_seconds) - time() < 21 * 24 * 3600
         for: 1h
@@ -276,6 +292,37 @@ docker run -d --name alertmanager --restart unless-stopped --network host \
   -v /etc/alertmanager:/etc/alertmanager:ro -v /srv/alertmanager:/alertmanager \
   prom/alertmanager:v0.27.0 --config.file=/etc/alertmanager/alertmanager.yml \
   --storage.path=/alertmanager --web.listen-address=127.0.0.1:9093 --cluster.listen-address=
+%{ endif ~}
+
+%{ if offsite_enabled ~}
+# --- Off-account copy of the DB backup (terraform-backup/): after the standby's 03:30 dump, take the
+# newest dump from whichever DB node has it (key limited to reading it, see db.sh) and push it to the
+# backup VM in the capstone project over 443, the only TCP port this tier may send to. The backup VM
+# checks it with pg_restore --list and keeps 7 daily, 4 weekly, 12 monthly copies.
+install -d -m 700 /root/.ssh
+cat > /root/.ssh/pg_offsite <<'EOF'
+${offsite_key}
+EOF
+chmod 600 /root/.ssh/pg_offsite
+cat > /usr/local/sbin/pg-offsite <<'EOF'
+#!/bin/bash
+set -euo pipefail
+o="-i /root/.ssh/pg_offsite -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new"
+best=""; src=""
+for h in ${join(" ", db_ips)}; do
+  n=$(ssh $o ubuntu@$h name 2>/dev/null || true)
+  if [[ "$n" > "$best" ]]; then best=$n; src=$h; fi
+done
+[ -n "$best" ] || { echo "$(date -Is) FAILED: no dump on either DB node"; exit 1; }
+ssh $o ubuntu@$src get | ssh $o -p ${offsite_port} pgbackup@${offsite_host} "$best"
+m=/var/lib/node_exporter/textfile/pg_offsite.prom   # for DbOffsiteBackupStale
+printf 'pg_offsite_last_success_timestamp_seconds %s\n' "$(date +%s)" > "$m.tmp"
+mv "$m.tmp" "$m"
+echo "$(date -Is) ok $best from $src"
+EOF
+chmod 755 /usr/local/sbin/pg-offsite
+echo '30 19 * * * root /usr/local/sbin/pg-offsite >> /var/log/pg-offsite.log 2>&1' > /etc/cron.d/pg-offsite   # 04:30 KST
+chmod 644 /etc/cron.d/pg-offsite
 %{ endif ~}
 
 echo "ops bootstrap done"
