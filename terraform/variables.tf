@@ -46,24 +46,6 @@ variable "ssh_public_key" {
   default     = null
 }
 
-variable "manage_extra_nics" {
-  description = "계층 간 추가 NIC(edge→app, app/ops→db)를 Terraform이 만들지 여부. 프로바이더가 NIC import를 지원하지 않으므로, 콘솔에서 만든 기존 VM을 가져와 쓰는 동안에는 false, 새로 구축(destroy 후 apply)할 때는 true."
-  type        = bool
-  default     = true
-}
-
-variable "legacy_egress" {
-  description = "이관용: 이전 egress 규칙(계층 대역 /25, 80·443·123)을 함께 유지할지 여부. 새 규칙을 먼저 만든 뒤 false로 바꿔 지운다(허용 규칙이 비는 순간 없이 교체)."
-  type        = bool
-  default     = false
-}
-
-variable "adopt_existing" {
-  description = "원래 계정에서 콘솔로 만든 리소스를 import 블록으로 가져올지 여부(imports.tf). 다른 계정에서 처음부터 구축할 때는 false."
-  type        = bool
-  default     = false
-}
-
 # ---- VM 안의 설치 (bootstrap.tf) ----------------------------------------------
 variable "image_tag" {
   description = "앱·relay 이미지 태그(main 커밋 SHA, publish 워크플로가 GHCR에 올림). 비어 있으면 cloud-init 없이 빈 Ubuntu로 만든다."

@@ -74,3 +74,10 @@ test_egress_plain_http_denied if {
 test_db_tcp_egress_denied if {
 	count(deny) > 0 with input as with_res([egress("db", [{"cidr_list": ["172.16.3.10/32"], "protocol": "tcp", "ports": ["443"], "dest_cidr_list": []}])])
 }
+
+test_deleting_or_replacing_a_vm_nic_or_disk_is_denied if {
+	count(deny) > 0 with input as with_res([{"address": "module.vm[\"db-01\"].cloudstack_instance.this", "type": "cloudstack_instance", "change": {"actions": ["delete"], "after": null}}])
+	count(deny) > 0 with input as with_res([{"address": "module.vm[\"db-01\"].cloudstack_instance.this", "type": "cloudstack_instance", "change": {"actions": ["delete", "create"], "after": {"name": "db-01", "network_id": "n3", "affinity_group_names": ["g"]}}}])
+	count(deny) > 0 with input as with_res([{"address": "module.vm[\"app-01\"].cloudstack_nic.extra[\"db\"]", "type": "cloudstack_nic", "change": {"actions": ["delete"], "after": null}}])
+	count(deny) > 0 with input as with_res([{"address": "cloudstack_disk.backup", "type": "cloudstack_disk", "change": {"actions": ["delete"], "after": null}}])
+}

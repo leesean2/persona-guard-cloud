@@ -27,3 +27,8 @@ output "offsite_public_key" {
   description = "ops-01의 백업 전송 키 (terraform-backup/이 백업 VM에 등록)"
   value       = tls_private_key.offsite.public_key_openssh
 }
+
+output "user_data_sha256" {
+  description = "VM별로 지금 코드가 렌더링하는 cloud-init의 해시 (scripts/userdata_drift.py가 VM이 실제로 받은 것과 비교)"
+  value       = { for k in keys(module.vm) : k => nonsensitive(sha256(trimspace(module.bootstrap.user_data[k]))) }
+}

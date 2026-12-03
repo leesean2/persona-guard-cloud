@@ -20,9 +20,3 @@ variable "egress_hosts" {
   description = "네트워크 키 → egress 출발지로 허용할 주소(/32) 목록"
   type        = map(list(string))
 }
-
-variable "legacy_egress" {
-  description = "이전 형태의 egress 규칙(/25 두 개, 80·443/TCP, 123/UDP)을 함께 유지할지 여부 (이관용)"
-  type        = bool
-  default     = false
-}

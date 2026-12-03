@@ -176,7 +176,7 @@ sudo cat "$d" | sudo docker exec -i <postgres 컨테이너> pg_restore -U person
 **계정 밖 사본 (2026-12-03, `terraform-backup/`):** 12-02 사고처럼 운영 VM이 한꺼번에 지워져도 백업이 남도록, `capstone` 프로젝트의 백업 VM `pg-backup`(10.0.13.62, Small, 데이터 디스크 20 GB)에 매일 사본을 둡니다.
 
 - **경로:** ops-01이 04:30(KST, `/etc/cron.d/pg-offsite`)에 `/usr/local/sbin/pg-offsite`를 실행합니다. DB NIC로 두 DB 노드에서 가장 새 덤프를 받아(그 키는 `pg-backup-serve name|get`만 실행 가능) 443/TCP로 백업 VM에 올립니다(그 키는 `pg-backup-receive`만 실행 가능). 방화벽 정책은 바꾸지 않았습니다. app 계층에 이미 허용된 443 egress를 씁니다.
-- **백업 VM:** sshd가 22(관리자, 10.0.0.0/16)와 443(업로드, app 계층 NAT 주소 10.0.1.93에서만)을 받습니다. 받은 파일을 `pg_restore --list`로 확인한 뒤 `/srv/backup/{daily,weekly,monthly}`에 **일 7 · 주 4 · 월 12개**를 하드 링크로 보관합니다. 데이터 디스크는 VM과 따로 있고, VM을 다시 만들어도 포맷하지 않습니다. 두 리소스 모두 `prevent_destroy`가 걸려 있습니다.
+- **백업 VM:** sshd가 22(관리자, 10.0.0.0/16)와 443(업로드, app 계층 NAT 주소 10.0.1.93에서만)을 받습니다. 받은 파일을 `pg_restore --list`로 확인한 뒤 `/srv/backup/{daily,weekly,monthly}`에 **일 7 · 주 4 · 월 2개**를 하드 링크로 보관합니다. 월별을 2개로 둔 것은 앱이 원문을 90일 뒤 지우므로(`RETENTION_DAYS`) 백업도 약 90일을 넘기지 않기 위해서입니다. 데이터 디스크는 VM과 따로 있고, VM을 다시 만들어도 포맷하지 않습니다. 두 리소스 모두 `prevent_destroy`가 걸려 있습니다.
 - **경보:** 26시간 넘게 복사가 안 되면 `DbOffsiteBackupStale`, 기록이 없으면 `DbOffsiteBackupMissing`. 로그는 ops-01의 `/var/log/pg-offsite.log`이고, 즉시 복사는 ops-01에서 `sudo /usr/local/sbin/pg-offsite`로 합니다.
 - **사본에서 복원:** 파일은 `pgbackup` 사용자만 읽을 수 있으므로 `sudo`로 꺼냅니다. VPN에 연결한 PC에서 `ssh ubuntu@10.0.13.62 'sudo cat /srv/backup/daily/<파일>' > <파일>`로 가져온 뒤, 위의 `pg_restore` 절차를 따릅니다.
 - **구축:** `terraform/`에서 `tls_private_key.offsite`를 만들고, `terraform-backup/`(별도 state)에서 VM과 디스크를 만든 뒤, 출력 `backup_ip`를 `terraform/`의 `offsite_host`에 넣습니다. 이미 떠 있는 ops-01·DB VM에는 user_data가 다시 적용되지 않으므로, 렌더링된 cloud-init의 해당 부분만 실행했습니다.

@@ -64,6 +64,7 @@ cargo run --release
 - **HS256 공유 비밀 (`JWT_SECRET`)**: `{ "sub": <uuid>, "role": "MEMBER|ANALYST|ADMIN", "exp": <unix>, "email"?: …, "name"?: … }`.
 - **사내 SSO (`OIDC_ISSUER`)**: Keycloak·AD FS 등 IdP가 서명한 RS256/ES256 토큰을 공개 키(JWKS)로 검증합니다(비밀 공유 불필요).
 - `JWT_SECRET`과 `OIDC_ISSUER` 중 하나는 반드시 있어야 하며, 전환 기간에는 둘 다 설정해 양쪽 토큰을 허용할 수 있습니다. 이 상태로 기동하면 경고 로그가 남습니다. 공유 비밀을 아는 사람은 SSO·MFA를 거치지 않고 관리자 토큰을 만들 수 있으므로(투표만 SSO 토큰 전용), **SSO 전환이 끝나면 `JWT_SECRET`을 비우세요.**
+- **지금 운영(Solid Cloud)은 SSO 없이 `JWT_SECRET`만 씁니다.** 따라서 쿼럼 투표도 공유 비밀 토큰으로 받습니다. 이 비밀값은 Terraform state(`random_password.jwt`)와 앱 VM의 user_data에 들어 있습니다. user_data는 CloudStack API 키만 있으면 읽을 수 있으므로, **API 키나 state를 가진 사람은 분석가 여러 명의 토큰을 만들어 혼자 케이스를 판정할 수 있습니다.** API 키와 state는 판정 권한과 같은 수준으로 관리하세요.
 
 ### 사용자 자동 생성 (`AUTO_PROVISION_USERS=true`)
 검증된 토큰으로 첫 요청이 오면 `sub`를 기준으로 `users` 행을 자동 생성(감사 로그 `PROVISION_USER`)하고, 이후 요청에서 역할 변경 시 즉시 동기화(`SYNC_ROLE`)합니다.

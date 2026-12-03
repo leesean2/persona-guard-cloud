@@ -293,12 +293,12 @@ docker run -d --name alertmanager --restart unless-stopped --network host \
   prom/alertmanager:v0.27.0 --config.file=/etc/alertmanager/alertmanager.yml \
   --storage.path=/alertmanager --web.listen-address=127.0.0.1:9093 --cluster.listen-address=
 %{ endif ~}
-
 %{ if offsite_enabled ~}
+
 # --- Off-account copy of the DB backup (terraform-backup/): after the standby's 03:30 dump, take the
 # newest dump from whichever DB node has it (key limited to reading it, see db.sh) and push it to the
 # backup VM in the capstone project over 443, the only TCP port this tier may send to. The backup VM
-# checks it with pg_restore --list and keeps 7 daily, 4 weekly, 12 monthly copies.
+# checks it with pg_restore --list and keeps 7 daily, 4 weekly, 2 monthly copies.
 install -d -m 700 /root/.ssh
 cat > /root/.ssh/pg_offsite <<'EOF'
 ${offsite_key}

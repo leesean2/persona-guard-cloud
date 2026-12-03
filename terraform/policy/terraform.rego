@@ -68,6 +68,18 @@ edge_vm_ids contains after(r).id if {
 	after(r).id
 }
 
+# ---- deny: VM·NIC·디스크 삭제 (2026-12-02 사고) ------------------------------
+# 운영 VM과 그 안의 데이터를 지우는 plan은 통과시키지 않는다. 교체(replace)도 삭제를 포함한다.
+# 정말 다시 만들어야 하면 이 규칙을 고치는 커밋을 따로 만들어 리뷰를 거친다.
+protected_types := {"cloudstack_instance", "cloudstack_nic", "cloudstack_disk"}
+
+deny contains msg if {
+	some r in input.resource_changes
+	r.type in protected_types
+	"delete" in r.change.actions
+	msg := sprintf("%s: 삭제(또는 교체) 계획 - 운영 VM·NIC·디스크는 지우지 않는다", [r.address])
+}
+
 # ---- deny: 공인 IP 방화벽 -------------------------------------------------
 deny contains msg if {
 	some r in of_type("cloudstack_firewall")
