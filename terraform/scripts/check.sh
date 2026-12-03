@@ -30,4 +30,4 @@ py=python3; "$py" -c "" 2>/dev/null || py=python
 "$py" scripts/egress_drift.py "$tmp/state.json"
 
 step "기존 환경 plan (No changes 여야 함)"
-terraform plan -input=false -lock=false -detailed-exitcode -var manage_extra_nics=false >/dev/null && echo "No changes"
+terraform plan -input=false -lock=false -detailed-exitcode >/dev/null && echo "No changes"

@@ -46,6 +46,8 @@ terraform init
 | egress 규칙 3세트 (80, 443/TCP, 123/UDP) | 무중단 교체 | `/25` 두 개로 새 규칙 생성 → 기존 `/24` 규칙은 API로 삭제 |
 | 추가 NIC 4개 | 관리 제외 (`manage_extra_nics=false`) | 프로바이더가 import 미지원. 새로 구축할 때만 true |
 
+> 2026-12-03 재구축 이후로는 추가 NIC도 Terraform이 만들고 관리한다(아래 "재구축 기록"). 지금 `-var manage_extra_nics=false`로 apply하면 계층 간 NIC 4개가 삭제되어 app·ops가 DB에 닿지 못한다. 이 변수는 기본값(true)으로 둔다.
+
 ### 무중단 교체를 한 이유와 방식
 - 방화벽·egress 규칙은 프로바이더가 import를 지원하지 않는다.
 - CloudStack은 **완전히 같은 규칙의 중복 생성을 거부**한다(`The range specified ... conflicts with rule`). 그래서 같은 규칙을 먼저 만들 수 없다.
@@ -59,6 +61,8 @@ terraform init
 
 ### 상태 파일
 `terraform.tfstate`와 백업, `.env.cloudstack`은 로컬에만 있고 `.gitignore`로 제외된다. 지우면 다시 import해야 하므로 보관한다. 제출 zip은 `scripts/package-submission.sh`로 만든다(`docs/submission-checklist.md`).
+- 상태 파일에는 사설 CA 키와 DB·JWT·Grafana 비밀번호가 평문으로 있다. OneDrive 같은 동기화 폴더 밖에 두고, git 제외 파일 `backend_override.tf`의 `backend "local" { path = "..." }`로 위치를 지정한다.
+- **상태 파일은 한 곳에만 둔다.** 저장소 사본이 여럿이면 apply는 상태 파일이 있는 사본에서만 한다. 상태 파일이 없는 사본에서 plan을 돌리면 전부 "생성"으로 나오는데, 이는 리소스가 관리되지 않는다는 뜻이 아니다(2026-12-02 사고의 원인).
 
 ## 보안 강화 (2026-11-24)
 | 항목 | 전 | 후 |
@@ -78,9 +82,9 @@ terraform init
 공인 IP의 22는 기본으로 닫혀 있다(`expose_ssh = false`). VM 작업이 필요할 때만 열고, 끝나면 닫는다.
 ```bash
 set -a; . ./.env.cloudstack; set +a
-terraform apply -var manage_extra_nics=false -var expose_ssh=true     # 22 열기 (edge-01로 포워딩)
+terraform apply -var expose_ssh=true     # 22 열기 (edge-01로 포워딩)
 # ... 작업 ...
-terraform apply -var manage_extra_nics=false                          # 다시 닫기
+terraform apply                         # 다시 닫기
 ```
 - 출발지는 `ssh_allowed_cidrs`(기본: 캠퍼스 대역 10.0.0.0/16). 접속 대역이 바뀌어도 이 방식은 영향이 없다.
 - **여는 권한은 API 키를 가진 사람에게만 있다.** 저장소를 받은 다른 사람은 키와 상태 파일이 없어 이 인프라에 apply할 수 없고, 22가 열려 있어도 VM 로그인 수단이 따로 필요하다.
@@ -105,8 +109,19 @@ scripts/check.sh      # 정적 분석, 정책, 드리프트 점검
 - 원래 계정에서 상태 파일 없이 `plan`을 돌려 26개 생성, 오류 없음을 확인했다(2026-11-24).
 - `image_tag`를 비우면 예전처럼 OS만 설치된 VM이 만들어진다.
 - 새 계정에서 만든 비밀값(DB·JWT·Grafana)은 `bootstrap.tf`의 `random_password`이며, 원래 계정에서 운영 중인 VM의 비밀값(콘솔 경로 `infra/manual` 상태 파일)과는 다르다. 원래 계정의 기존 VM에는 user_data가 적용되지 않으므로(`ignore_changes`) 서로 섞이지 않는다.
-- 클라우드에서 처음부터 끝까지 다시 만드는 시험은 아직 하지 않았다(할당량이 꽉 차 있어 기존 환경을 지워야 함). 렌더링한 스크립트 12종의 `bash -n` 문법 검사와, 오늘 VM에 직접 반영한 내용(apt, 백업, 인증서)이 템플릿과 같은지만 확인했다.
-- 원래 계정에서 콘솔로 만든 환경을 처음 가져올 때만 `-var adopt_existing=true -var manage_extra_nics=false`를 쓴다(이미 완료).
+- 이 절차는 2026-12-03 원래 계정에서 실제로 처음부터 끝까지 거쳤다(아래 "재구축 기록").
+- 원래 계정에서 콘솔로 만든 환경을 처음 가져올 때만 `-var adopt_existing=true -var manage_extra_nics=false`를 썼다(완료. 재구축 이후에는 쓰지 않는다).
+
+## 재구축 기록 (2026-12-03)
+- **경위:** 2026-12-02, 상태 파일이 없는 오래된 사본에서 plan을 보고 운영 VM을 관리되지 않는 잔여물로 잘못 판단해 삭제했다. 오래된 사본의 설정으로 다시 만들었으나 이 저장소의 보안 강화가 빠져 있었다. 삭제된 VM의 DB 데이터와 VM 안의 백업(`/srv/pgbackup`)은 복구하지 못했다.
+- **복구:** 오래된 배포를 지우고, 이 저장소의 상태 파일(삭제된 리소스는 `state rm`)로 apply했다. 사설 CA와 비밀값은 상태 파일에서 그대로 이어져, 사용자 PC에 등록한 CA 인증서와 비밀번호가 바뀌지 않았다. 새 공인 IP는 **10.0.1.74**다. 최종 plan은 No changes, `scripts/check.sh` 정책 deny 0건.
+- **VM에 직접 반영한 것 (이미지 재빌드 전까지):**
+  - 이 저장소의 publish 워크플로는 GHCR `write_package` 권한 오류로 실패해 왔다. 그래서 이미지는 persona-guard의 `973728d`(2026-11-20)를 쓴다. 이 relay 이미지에는 `/relay/onprem-rdap-relay.py`만 있다.
+  - edge-01의 `rdap-relay`는 `python -u /relay/onprem-rdap-relay.py`로 실행했다(로직 동일, 문자열만 다름).
+  - `alert-relay`(8082)·`ops-alert-relay`(8083)는 같은 이미지에 `deploy/alert-relay.py`를 `/opt/persona-guard/relay/`에서 읽기 전용으로 마운트해 실행했다.
+  - Slack 알림(`slack_webhook_url`, `ops_slack_webhook_url`)은 실행 중인 VM에 cloud-init과 같은 내용을 직접 넣었다(`user_data`는 `ignore_changes`): app `ALERT_WEBHOOK_URL`, ops-01 경보 규칙과 Alertmanager.
+  - edge-01을 다시 만들기 전에 publish 권한을 고쳐 새 `image_tag`로 바꿔야 한다. 그러지 않으면 RDAP 조회와 Slack 알림이 끊긴다.
+- **장애 전환 훈련:** `docs/availability.md` 4.3대로 db-01 → db-02 승격, 데이터 손실 없음. 현재 **db-02가 primary**이고 `db_primary = "db-02"`다(`terraform.tfvars`).
 
 ## 점검 (정적 분석 · 보안 정책 · 드리프트)
 ```bash
