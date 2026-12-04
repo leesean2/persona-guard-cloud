@@ -40,14 +40,14 @@ terraform plan       # 평소에는 No changes
 
 
 ## 이관 결과 (2026-11-24)
-콘솔에서 만든 리소스를 모두 Terraform 상태로 옮겼다. 이관에 쓴 `imports.tf`·`import.sh`와 `adopt_existing`·`manage_extra_nics`·`legacy_egress` 변수는 2026-12-03 재구축 뒤 삭제했다(아래는 기록).
+콘솔에서 만든 리소스를 모두 Terraform 상태로 옮겼다. 이관에 쓴 `imports.tf`·`import.sh`와 이관용 변수는 2026-12-03 재구축 뒤 삭제했다(아래는 당시 기록).
 
 | 리소스 | 방법 | 결과 |
 |---|---|---|
 | 네트워크 3개, VM 6대, 포트 포워딩 | `imports.tf`의 import 블록 | 그대로 상태에 기록 |
 | 공인 IP 방화벽 (22, 443) | 무중단 교체 | `/17` 두 개로 새 규칙 생성 → `managed = true`가 기존 `/16` 규칙 삭제 |
 | egress 규칙 3세트 (80, 443/TCP, 123/UDP) | 무중단 교체 | `/25` 두 개로 새 규칙 생성 → 기존 `/24` 규칙은 API로 삭제 |
-| 추가 NIC 4개 | 관리 제외 (`manage_extra_nics=false`) | 프로바이더가 import 미지원. 새로 구축할 때만 true |
+| 추가 NIC 4개 | 이관 당시 관리 제외 | 프로바이더가 import 미지원. 2026-12-03 재구축부터 Terraform이 생성·관리 |
 
 > 2026-12-03 재구축 이후로는 추가 NIC도 Terraform이 만들고 관리한다(아래 "재구축 기록"). VM·NIC·디스크를 지우거나 교체하는 plan은 정책 검사(`check.sh`)에서 deny된다.
 
@@ -74,7 +74,7 @@ terraform plan       # 평소에는 No changes
 | egress 출발지 | 계층 대역 전체(/24) | 기본 NIC가 그 계층에 있는 VM 주소(/32)만 (`local.egress_hosts`) |
 | TLS | edge의 자체 서명 인증서(2029년 만료) | Terraform 사설 CA + edge 서버 인증서(90일, 만료 30일 전 plan에 재발급) |
 
-- egress 교체도 무중단: 새 규칙(/32)을 먼저 만들고(`legacy_egress=true`), 이전 규칙을 지움(`false`).
+- egress 교체도 무중단: 새 규칙(/32)을 먼저 만들고 이전 규칙을 지움(당시 임시 변수 사용, 지금은 삭제됨).
 - 80을 닫았으므로 apt는 같은 미러를 HTTPS로 쓴다. 운영 중인 VM 6대는 2026-12-01에 `/etc/apt/sources.list.d/ubuntu.sources`를 `https://`로 바꿨고(원본은 `.http.bak`), cloud-init(`base.sh.tftpl`)도 같은 변경을 한다.
 - db는 외부 통신이 없다. OS 업데이트(그리고 처음 구축) 때만 `-var db_egress_https=true`로 443을 열고, 끝나면 그 변수 없이 apply해 닫는다. 열려 있는 동안 정책 검사의 db TCP egress deny가 실패하는 것은 의도된 것이다.
 - 인증서 파일은 `terraform/tls/`에 생긴다(git·제출 제외). `scripts/deploy-edge-cert.sh`가 키·인증서 짝과 CA 서명을 확인한 뒤 edge-01 HAProxy에 넣고 무중단 reload, 443에서 새 인증서가 보이는지까지 확인한다(2026-12-01 적용, 이전 자체 서명 인증서는 edge의 `/etc/haproxy/pg.pem.selfsigned.bak`). 재발급(만료 30일 전 plan에 나타남) 뒤에도 apply 후 같은 스크립트를 실행한다. 잊지 않도록 edge가 만료 시각을 지표로 내보내고, 만료 21일 전부터 `TlsCertExpiringSoon` 경보가 운영 채널에 온다.

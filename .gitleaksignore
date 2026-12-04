@@ -1,0 +1,6 @@
+# gitleaks 오탐 목록 (2026-12-04 S4 이력 검사에서 확인)
+# - .github/workflows/ci.yml: CI 임시 컨테이너 전용 JWT_SECRET. 운영 값과 무관하며 CI 밖에서 쓰이지 않음
+# - src/oidc.rs: OIDC 검증 단위 테스트용 공개 토큰(iss=https://sso.example.test, openssl로 만든 known-answer)
+766fd7d4f4666171780845fbd17af299ab637b83:.github/workflows/ci.yml:generic-api-key:68
+766fd7d4f4666171780845fbd17af299ab637b83:src/oidc.rs:jwt:588
+766fd7d4f4666171780845fbd17af299ab637b83:src/oidc.rs:jwt:590

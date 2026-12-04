@@ -46,7 +46,8 @@ fi
 patterns='hooks\.slack\.com/services/T[A-Z0-9]+/|CLOUDSTACK_(API|SECRET)_KEY="[A-Za-z0-9_-]{20,}"|-----BEGIN [A-Z ]*PRIVATE KEY-----|xox[baprs]-[0-9A-Za-z-]{10,}'
 hits=$(grep -rInE "$patterns" . 2>/dev/null || true)
 if [ -n "$hits" ]; then
-  echo "[차단] 시크릿으로 보이는 값:" >&2; echo "$hits" | cut -c1-120 >&2; fail=1
+  # 값은 출력하지 않는다: 터미널·CI 로그에 시크릿이 다시 남는 것을 막기 위해 파일:줄만 보인다 (S4, 2026-12-04).
+  echo "[차단] 시크릿으로 보이는 값 (위치만 표시):" >&2; echo "$hits" | cut -d: -f1,2 >&2; fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then
